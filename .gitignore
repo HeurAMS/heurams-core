@@ -1,0 +1,47 @@
+# ==== 生成产物 / 本地 session ====
+# build/ 存放转换后的仓库、OPFS/session 副本、编译产物与复习进度，全部可再生/属于本机状态
+/build/
+/dist/
+/coverage/
+.coverage/
+*.tsbuildinfo
+
+# ==== Deno ====
+.deno/
+
+# ==== 依赖（如需 vendor 再按需放开） ====
+node_modules/
+vendor/
+
+# ==== 本地环境变量 ====
+.env
+.env.*
+!.env.example
+
+# ==== 日志 / 临时文件 ====
+*.log
+*.tmp
+*.tmp-*
+*.bak
+*.swp
+*.swo
+tmp/
+
+# ==== 编辑器 / 操作系统 ====
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# ==== Python（旧参考实现/工具脚本可能产生） ====
+__pycache__/
+*.pyc
+*.pyo
+
+# ==== Jupyter ====
+.ipynb_checkpoints/
+
+# ==== 本地数据库/缓存 ====
+*.sqlite
+*.sqlite3
+.cache/
