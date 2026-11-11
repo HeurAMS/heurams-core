@@ -1,0 +1,78 @@
+# Web Puzzle IR 渲染器
+
+`src/heurams/web/` 是 Puzzle IR 的浏览器参考实现：**只解析
+IR、收集交互、展示反馈**， 不执行 Lisp、不读取 repo/payload、不 import Deno
+API。
+
+## 结构
+
+| 文件                                            | 职责                                                                                |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `app.ts`                                        | 浏览器入口：`/api/state` → 作答 → `POST /api/interaction` → 反馈 → 下一题/完成/重置 |
+| `renderer.ts`                                   | IR `ViewNode` → DOM（16 种原语），收集 `PuzzleInteraction`，反馈卡片，键盘/IME 处理 |
+| `model.ts`                                      | 纯逻辑：控件遍历、`buildInteraction`、`buildFeedback`、服务端 JSON 校验（无 DOM）   |
+| `styles.css`                                    | 现代响应式 UI、深色模式、`prefers-reduced-motion`、CJK 友好                         |
+| `index.html`                                    | 页面骨架                                                                            |
+| `renderer_test.ts`                              | 21 个纯逻辑测试（`@std/assert`，不依赖 DOM 库）                                     |
+| `protocol.ts`                                   | 与 Deno 服务端的协议类型（浏览器/服务端共用）                                       |
+| `server.ts` / `main.ts`                         | Deno 侧 HTTP 层 + 入口（Lead 维护）                                                 |
+| `repo_controller.ts` / `showcase_controller.ts` | 真实复习 / 三型 showcase 的会话 controller                                          |
+| `repo_store.ts`                                 | 自动识别 v2 源目录或内容包目录                                                      |
+
+## 运行
+
+```sh
+cd src/heurams
+
+deno task web:demo
+# → http://127.0.0.1:8787/
+# 默认 build/repo-cngk，复习 2 个原子
+
+deno task web:demo -- --showcase
+# → recognition / cloze / mcq 三型 showcase（每个展示一次，便于验证渲染器）
+
+deno task web:demo -- --repo /path/to/repo --limit 5
+deno task web:demo -- --repo /path/to/packages/cngk-t-0.1.0-xxxxx  # 内容包目录也可
+```
+
+`web:demo` 会先运行 `deno task web:build`：用 `deno bundle --platform browser`
+把 `web/app.ts` 打成 `build/web/app.js`，并把 HTML/CSS 复制到 `build/web/` （已
+gitignore）。生产/部署时可只分发这三个静态文件 + 服务端。
+
+## API
+
+| 方法 | 路径               | 说明                                                       |
+| ---- | ------------------ | ---------------------------------------------------------- |
+| GET  | `/api/state`       | 当前 `WebPuzzleState`（`instance: PuzzleInstance           |
+| POST | `/api/interaction` | body 直接是 `PuzzleInteraction`；返回 `{ outcome, state }` |
+| POST | `/api/reset`       | 重置当前轮，返回新 `WebPuzzleState`                        |
+
+浏览器端不会看到 algodata/仓库内容，只拿 IR 与权威 `PuzzleOutcome`；rating 由
+core 的 `gradePuzzle` 决定（open question 的 IR
+里答案可见——学习应用场景下的有意选择）。
+
+## 交互约定
+
+- `input` / `cloze.blank`：文本槽 → `values[slot] = string`；
+- `choices`：单选 → option id 字符串，多选 → `string[]`；
+- `self-rate`：点击 0–5 即提交 `{ mode: "self", rating }`（若视图自带 submit
+  则为选择→提交两步）；
+- 键盘：input/选择上 Enter 提交；textarea 中 Enter 换行；IME 组词中不提交；
+- `reveal(open=after-submit)` 在判分后自动展开；IR 的 `reset`
+  只清空当前题，不重置整轮。
+
+## 已验证
+
+- 真实 Chromium（headless + CDP）：从 **分发内容包** 启动服务，showcase 跑完
+  recognition → cloze → mcq → 完成页 → 重置，无页面异常；
+- 另用真实 cngk `--repo build/repo-cngk --limit 3` 跑过真实 cloze/recognition；
+- `deno test .` 覆盖 `renderer_test.ts`（21 个纯逻辑测试）。
+
+## 已知边界
+
+- recognition 的 IR 没有 submit 按钮，因此 Web 端"点 0–5 即提交"；TUI 同样语义。
+- cngk 的 cloze 默认
+  `min_denominator = " 1"`：所有词都可能被挖空，页面会只剩一排空输入
+  （经典行为）；想展示上下文需要调整谜题配置或物化侧保留部分 text token。
+- 仅参考实现：生产前端（WebKit/移动端）应共享 Protocol + IR conformance 测试集，
+  再各自实现 platform-native 组件。

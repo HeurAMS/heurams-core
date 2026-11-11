@@ -1,6 +1,6 @@
 import { assertEquals } from "@std/assert";
 import { createHash } from "node:crypto";
-import { MD5, md5, md5Canonical, md5hex } from "./md5.ts";
+import { MD5, md5, md5Canonical, md5Hex } from "./md5.ts";
 
 // RFC 1321 附录 A.5 的测试集
 const VECTORS: [string, string][] = [
@@ -23,13 +23,13 @@ const refHex = (data: Uint8Array) =>
   createHash("md5").update(data).digest("hex");
 
 Deno.test("md5 匹配 RFC 1321 测试向量", () => {
-  for (const [input, want] of VECTORS) assertEquals(md5hex(input), want, input);
+  for (const [input, want] of VECTORS) assertEquals(md5Hex(input), want, input);
 });
 
 Deno.test("md5 摘要为 16 字节且 UTF-8 编码字符串", () => {
   const digest = md5("中文");
   assertEquals(digest.length, 16);
-  assertEquals(md5hex("中文"), refHex(new TextEncoder().encode("中文")));
+  assertEquals(md5Hex("中文"), refHex(new TextEncoder().encode("中文")));
 });
 
 Deno.test("md5 匹配 node:crypto, 覆盖各种填充边界", () => {
@@ -37,7 +37,7 @@ Deno.test("md5 匹配 node:crypto, 覆盖各种填充边界", () => {
   for (let len = 0; len <= 160; len++) {
     const data = new Uint8Array(len);
     for (let i = 0; i < len; i++) data[i] = (i * 37 + len) & 0xff;
-    assertEquals(md5hex(data), refHex(data), `len=${len}`);
+    assertEquals(md5Hex(data), refHex(data), `len=${len}`);
   }
 });
 

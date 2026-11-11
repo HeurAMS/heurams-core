@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#4f46e5" />
+    <meta
+      name="description"
+      content="HeurAMS 复习界面：渲染 Puzzle IR，收集作答并展示权威判分反馈。"
+    />
+    <title>HeurAMS · 复习</title>
+    <!-- 空 data URI：避免浏览器自动请求 /favicon.ico 产生 404 -->
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <div class="app">
+      <header class="app-header">
+        <div class="app-header-main">
+          <p class="app-kicker">HeurAMS · 复习</p>
+          <h1 id="app-title" class="app-title">正在加载…</h1>
+        </div>
+        <div class="app-header-progress">
+          <div class="app-progress-meta">
+            <span id="progress-text" class="app-progress-text">准备中</span>
+            <span id="phase-chip" class="chip" hidden></span>
+            <span id="atom-chip" class="chip chip-mono" hidden></span>
+          </div>
+          <div
+            id="progress-track"
+            class="progress-track"
+            role="progressbar"
+            aria-label="复习进度"
+            aria-valuemin="0"
+            aria-valuemax="0"
+            aria-valuenow="0"
+          >
+            <div id="progress-fill" class="progress-fill"></div>
+          </div>
+        </div>
+      </header>
+
+      <main class="app-main">
+        <section id="puzzle-section" class="card puzzle-card"
+          aria-label="当前谜题">
+          <div id="puzzle-host" class="puzzle-host"></div>
+          <p id="loading" class="loading" role="status">
+            <span class="loading-dot" aria-hidden="true"></span>
+            正在加载谜题…
+          </p>
+        </section>
+
+        <section id="finished-section" class="card finished-card" hidden>
+          <div class="finished-emoji" aria-hidden="true">🎉</div>
+          <h2 class="finished-title">本轮复习完成</h2>
+          <p id="finished-message" class="finished-message"></p>
+          <button id="reset-button" class="btn btn-primary" type="button">
+            重新开始
+          </button>
+        </section>
+
+        <section id="error-section" class="card error-card" role="alert" hidden>
+          <h2 class="error-title">出错了</h2>
+          <p id="error-message" class="error-message"></p>
+          <button id="retry-button" class="btn" type="button">重试</button>
+        </section>
+      </main>
+
+      <footer class="app-footer">
+        <p
+          id="footer-message"
+          class="footer-message"
+          role="status"
+          aria-live="polite"
+          hidden
+        ></p>
+        <div class="footer-actions">
+          <button id="next-button" class="btn btn-primary" type="button" hidden>
+            下一题
+          </button>
+        </div>
+        <p id="footer-hint" class="footer-hint">正在准备复习内容…</p>
+      </footer>
+    </div>
+
+    <noscript>
+      <p class="noscript">这个页面需要启用 JavaScript 才能显示谜题。</p>
+    </noscript>
+  </body>
+</html>

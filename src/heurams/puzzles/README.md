@@ -176,6 +176,13 @@ if (!result.aborted) machine.reportInteraction(result.interaction);
 self-rate 0–5 立即提交；Enter 提交 auto 题；h 切提示/答案；r 重置；Ctrl-C 退出
 （文本输入聚焦时 q/r/h 是普通字符）。
 
+### Web 参考渲染器
+
+`src/heurams/web/` 是同一份 IR 的浏览器参考前端（`deno task web:demo`）。 它只
+fetch `PuzzleInstance` / 提交 `PuzzleInteraction`，不执行 Lisp；详见
+[`web/README.md`](../web/README.md)。`--showcase` 可依次展示
+recognition/cloze/mcq。
+
 ### cngk 真实复习 demo
 
 ```sh

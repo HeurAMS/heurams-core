@@ -427,6 +427,9 @@ function parseArgs(argv: readonly string[]): DemoArgs {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     switch (arg) {
+      case "--":
+        // deno task 会把 `--` 原样传进来；忽略它
+        break;
       case "--repo":
         args.repo = requireValue(argv, ++index, arg);
         break;

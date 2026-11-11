@@ -16,6 +16,7 @@ export * from "./migrate_templates.ts";
 export * from "./from_v2.ts";
 export * from "./to_v2.ts";
 export * from "./assemble.ts";
+export * from "./pack.ts";
 export * from "./session.ts";
 export * from "./legacy_guard.ts";
 export * from "./toml_util.ts";

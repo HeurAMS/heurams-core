@@ -1,11 +1,17 @@
 {
   "tasks": {
-    "dev": "deno run --watch --allow-net main.ts",
+    "dev": "deno run --watch --allow-read --allow-write --allow-net main.ts",
     "lispite:repl": "deno run --allow-read lispite/repl.ts",
     "lispite:test": "deno test lispite/",
     "repo:convert": "deno run --allow-read --allow-write repo/convert_cli.ts",
-    "test": "deno test --allow-read --allow-write core/ lispite/ models/ machine/ puzzles/ repo/",
-    "repo:review": "deno run --allow-read --allow-write repo/review_demo.ts"
+    "test": "deno test --allow-read --allow-write .",
+    "repo:review": "deno run --allow-read --allow-write repo/review_demo.ts",
+    "web:build": "deno run --allow-read --allow-write --allow-run web/build.ts",
+    "web:demo": "deno task web:build && deno run --allow-read --allow-write --allow-net main.ts",
+    "repo:pack": "deno run --allow-read --allow-write repo/pack_cli.ts",
+    "check": "deno check .",
+    "lint": "deno lint .",
+    "fmt:check": "deno fmt --check ."
   },
   "imports": {
     "@std/assert": "jsr:@std/assert@^1.0.19",

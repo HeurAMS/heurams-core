@@ -120,6 +120,37 @@ await store.saveAlgodata(entries);
 子集并做特征检测，不针对特定引擎； 不同浏览器的 OPFS 可用性/上下文限制（window
 vs worker、隐私模式等）仍需在目标宿主验证。
 
+## 分发（Content Package）
+
+内容包是**只读**的，和用户状态分离：
+
+```sh
+cd src/heurams
+deno task repo:pack
+# → heurams-core/build/packages/cngk-t-0.1.0-<contentHash前12位>/
+#   repo.snapshot.json   （内容+策略+puzzles，algodata 被剥离为空）
+#   package.json         （formatVersion/package/version/contentHash/title/...）
+#   algodata.seed.json   （仅 --include-state 时生成，属于迁移种子，不是内容）
+```
+
+- `RepoSnapshot.contentHash` 不覆盖 algodata，所以剥离状态后 hash 不变；
+- 相同输入打出的 package 字节确定（meta 无时间戳/字段顺序固定），可用于按 hash
+  缓存；
+- 使用 `DenoSnapshotRepoStore` 加载内容包：
+
+```ts
+import { DenoSnapshotRepoStore } from "./repo/snapshot_store.ts";
+const store = new DenoSnapshotRepoStore(
+  "build/packages/cngk-t-0.1.0-6eda5a6c69e8",
+);
+const repo = await store.load(); // 内容包 + 可选 algodata.json 用户状态
+await store.saveAlgodata(updatedAlgodata); // 用户状态单独写回
+```
+
+- 浏览器：读取包里的 `repo.snapshot.json`，用 `writeOpfsSnapshot` 导入 OPFS
+  snapshot 布局； `opfs_store.ts` 的 snapshot 布局正是对应这种分发形态；
+- Web demo 的 `--repo` 也接受内容包目录（`repo_store.ts` 自动识别）。
+
 ## 加载与组装
 
 - 纯数据：`snapshotFromV2Texts(...)`（文本/字节 → RepoSnapshot）；
