@@ -1,0 +1,851 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HeurAMS Lite · IR 调试前端</title>
+    <link rel="icon" href="data:," />
+    <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --text: #1f2430;
+      --muted: #687083;
+      --line: #dde1e8;
+      --accent: #3b5bdb;
+      --success: #1b7f4b;
+      --danger: #b42336;
+      --code: #f1f3f6;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #15171c;
+        --card: #1e2129;
+        --text: #e8eaf0;
+        --muted: #9aa3b2;
+        --line: #333947;
+        --accent: #7f9cff;
+        --success: #57c78a;
+        --danger: #ff8296;
+        --code: #14161b;
+      }
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 15px/1.6 system-ui, -apple-system, "Segoe UI", "Noto Sans CJK SC",
+        sans-serif;
+    }
+    .layout {
+      min-height: 100vh;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(320px, 420px);
+    }
+    main {
+      padding: 24px;
+      min-width: 0;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 16px;
+      margin-bottom: 16px;
+    }
+    h1 {
+      font-size: 18px;
+      margin: 0;
+      flex: 1 1 240px;
+    }
+    .muted {
+      color: var(--muted);
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 18px;
+    }
+    button {
+      font: inherit;
+      padding: 7px 13px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--card);
+      color: var(--text);
+      cursor: pointer;
+    }
+    button:hover {
+      border-color: var(--accent);
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    button.selected {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+    input[type="text"],
+    textarea {
+      font: inherit;
+      color: var(--text);
+      background: var(--code);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 4px 7px;
+    }
+    input[type="text"] {
+      min-width: 4ch;
+    }
+    textarea {
+      width: 100%;
+      min-height: 88px;
+      resize: vertical;
+    }
+    .hw-text {
+      margin: 8px 0;
+    }
+    .hw-text[data-role="primary"] {
+      font-size: 22px;
+      font-weight: 650;
+    }
+    .hw-text[data-role="secondary"] {
+      color: var(--muted);
+    }
+    .hw-text[data-role="hint"] {
+      border-left: 3px solid var(--accent);
+      padding-left: 10px;
+    }
+    .hw-column {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .hw-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    .hw-grid {
+      display: grid;
+      grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr));
+      gap: 10px;
+    }
+    .hw-cloze {
+      font-size: 19px;
+      line-height: 2.1;
+    }
+    .hw-cloze input {
+      font: inherit;
+      width: 5ch;
+      text-align: center;
+    }
+    .hw-choices {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin: 8px 0;
+    }
+    .hw-choices legend {
+      color: var(--muted);
+      padding: 0 5px;
+    }
+    .hw-choice {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      padding: 4px 0;
+      cursor: pointer;
+    }
+    .hw-rate-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .hw-tags ul {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      list-style: none;
+      padding: 0;
+    }
+    .hw-tags li {
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 1px 10px;
+    }
+    .hw-feedback {
+      margin-top: 14px;
+      border-radius: 10px;
+      padding: 12px 14px;
+      border: 1px solid var(--line);
+    }
+    .hw-feedback.ok {
+      border-color: var(--success);
+    }
+    .hw-feedback.bad {
+      border-color: var(--danger);
+    }
+    .hw-feedback pre {
+      white-space: pre-wrap;
+      margin: 6px 0 0;
+    }
+    .actions {
+      margin-top: 16px;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+    .error {
+      color: var(--danger);
+    }
+    #finished {
+      display: none;
+    }
+    aside {
+      border-left: 1px solid var(--line);
+      background: var(--card);
+      padding: 16px;
+      overflow: auto;
+      font-size: 13px;
+    }
+    aside h2 {
+      font-size: 14px;
+      margin: 0 0 10px;
+    }
+    .debug-block {
+      margin-bottom: 14px;
+    }
+    .debug-block h3 {
+      font-size: 12px;
+      color: var(--muted);
+      margin: 0 0 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .debug-block pre {
+      margin: 0;
+      padding: 9px;
+      max-height: 240px;
+      overflow: auto;
+      background: var(--code);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    #log {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      max-height: 180px;
+      overflow: auto;
+    }
+    #log li {
+      padding: 2px 0;
+      border-bottom: 1px solid var(--line);
+      color: var(--muted);
+    }
+    @media (max-width: 880px) {
+      .layout {
+        grid-template-columns: 1fr;
+      }
+      aside {
+        border-left: 0;
+        border-top: 1px solid var(--line);
+      }
+    }
+    </style>
+  </head>
+  <body>
+    <div class="layout">
+      <main>
+        <header>
+          <h1 id="title">HeurAMS Lite · 加载中…</h1>
+          <span id="progress" class="muted"></span>
+          <span class="row">
+            <button id="refresh" type="button">刷新</button>
+            <button id="reset" type="button">重置整轮</button>
+          </span>
+        </header>
+
+        <section id="puzzle-section" class="card">
+          <div id="puzzle"></div>
+          <div id="feedback"></div>
+          <div class="actions">
+            <button id="submit" class="primary" type="button">提交</button>
+            <button id="next" type="button" hidden>下一题</button>
+            <span id="status" class="muted"></span>
+          </div>
+        </section>
+
+        <section id="finished" class="card">
+          <h2>本轮复习完成</h2>
+          <p id="finished-text" class="muted"></p>
+          <button id="restart" class="primary" type="button">重新开始</button>
+        </section>
+
+        <p id="error" class="error" hidden></p>
+      </main>
+
+      <aside aria-label="调试侧栏">
+        <h2>调试侧栏</h2>
+        <div class="row" style="margin-bottom: 12px">
+          <button id="copy-ir" type="button">复制 IR</button>
+          <button id="toggle-sidebar" type="button">折叠</button>
+        </div>
+        <div id="sidebar-body">
+          <div class="debug-block">
+            <h3>状态摘要</h3>
+            <pre id="debug-summary">—</pre>
+          </div>
+          <div class="debug-block">
+            <h3>当前 Puzzle IR</h3>
+            <pre id="debug-ir">—</pre>
+          </div>
+          <div class="debug-block">
+            <h3>当前交互（提交前）</h3>
+            <pre id="debug-interaction">—</pre>
+          </div>
+          <div class="debug-block">
+            <h3>最近判分结果</h3>
+            <pre id="debug-outcome">—</pre>
+          </div>
+          <div class="debug-block">
+            <h3>事件日志</h3>
+            <ol id="log"></ol>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <script>
+    "use strict";
+
+    const $ = (id) => document.getElementById(id);
+    const ui = {
+      title: $("title"),
+      progress: $("progress"),
+      puzzle: $("puzzle"),
+      feedback: $("feedback"),
+      submit: $("submit"),
+      next: $("next"),
+      status: $("status"),
+      finished: $("finished"),
+      finishedText: $("finished-text"),
+      error: $("error"),
+      summary: $("debug-summary"),
+      ir: $("debug-ir"),
+      interaction: $("debug-interaction"),
+      outcome: $("debug-outcome"),
+      log: $("log"),
+    };
+
+    let state = null;
+    let pendingState = null;
+    let busy = false;
+    let inputs = new Map();
+    let choices = new Map();
+    let selfRating = null;
+    let selfRateButtons = [];
+    let revealAfterSubmit = [];
+    let currentInstance = null;
+
+    function log(message) {
+      const item = document.createElement("li");
+      const time = new Date().toLocaleTimeString();
+      item.textContent = `${time} ${message}`;
+      ui.log.prepend(item);
+      while (ui.log.children.length > 80) ui.log.removeChild(ui.log.lastChild);
+    }
+
+    function setStatus(text, error = false) {
+      ui.status.textContent = text;
+      ui.status.classList.toggle("error", error);
+    }
+
+    function showError(error) {
+      ui.error.hidden = false;
+      ui.error.textContent = `错误：${
+        error instanceof Error ? error.message : String(error)
+      }`;
+      log(`错误：${ui.error.textContent}`);
+    }
+
+    function clearError() {
+      ui.error.hidden = true;
+      ui.error.textContent = "";
+    }
+
+    function element(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    // ---------------------------------------------------------------------
+    // IR 渲染（刻意精简；只覆盖 lite 调试需要的语义）
+    // ---------------------------------------------------------------------
+    function renderNode(node) {
+      if (node === null || typeof node !== "object") {
+        return document.createTextNode("");
+      }
+      switch (node.type) {
+        case "text":
+          return renderText(node, "p");
+        case "heading": {
+          const tag = node.level === 1 ? "h1" : node.level === 3 ? "h3" : "h2";
+          return element(tag, "hw-heading", node.text);
+        }
+        case "column":
+        case "row":
+        case "grid": {
+          const box = element("div", `hw-${node.type}`);
+          if (node.type === "grid") {
+            box.style.setProperty("--cols", String(node.columns ?? 2));
+          }
+          for (const child of node.children ?? []) box.append(renderNode(child));
+          return box;
+        }
+        case "divider":
+          return document.createElement("hr");
+        case "progress": {
+          const box = element("div", "hw-text");
+          box.textContent = `${
+            node.label ? node.label + " " : ""
+          }${node.current} / ${node.total}`;
+          return box;
+        }
+        case "cloze": {
+          const box = element("div", "hw-cloze");
+          for (const token of node.tokens ?? []) {
+            if (token.type === "text") {
+              box.append(document.createTextNode(token.text));
+            } else if (token.type === "blank") {
+              const input = document.createElement("input");
+              input.type = "text";
+              input.dataset.slot = token.id;
+              input.size = Math.max(3, Math.min(16, token.width ?? 4));
+              input.placeholder = token.placeholder ?? "";
+              input.addEventListener("input", refreshInteractionPreview);
+              inputs.set(token.id, input);
+              box.append(input);
+            }
+          }
+          return box;
+        }
+        case "choices": {
+          const fieldset = element("fieldset", "hw-choices");
+          fieldset.dataset.slot = node.slot;
+          fieldset.append(
+            element(
+              "legend",
+              "muted",
+              node.label ?? (node.multiple ? "多选" : "单选"),
+            ),
+          );
+          const list = element("div");
+          const group = `choice-${node.slot}`;
+          for (const option of node.options ?? []) {
+            const label = element("label", "hw-choice");
+            const input = document.createElement("input");
+            input.type = node.multiple ? "checkbox" : "radio";
+            input.name = group;
+            input.value = option.id;
+            input.disabled = option.disabled === true;
+            input.addEventListener("change", refreshInteractionPreview);
+            label.append(input, element("span", "", option.label));
+            list.append(label);
+          }
+          choices.set(node.slot, {
+            box: fieldset,
+            multiple: node.multiple === true,
+          });
+          fieldset.append(list);
+          return fieldset;
+        }
+        case "input": {
+          const box = element("div", "hw-input");
+          const label = element("label", "hw-text", node.label ?? node.slot);
+          const control = node.multiline
+            ? element("textarea", "")
+            : document.createElement("input");
+          if (node.multiline) {
+            control.value = "";
+          } else {
+            control.type = "text";
+            control.placeholder = node.placeholder ?? "";
+          }
+          control.dataset.slot = node.slot;
+          control.addEventListener("input", refreshInteractionPreview);
+          inputs.set(node.slot, control);
+          label.append(document.createElement("br"), control);
+          box.append(label);
+          return box;
+        }
+        case "self-rate": {
+          const fieldset = element("fieldset", "hw-choices");
+          fieldset.append(element("legend", "muted", node.label ?? "自我评分"));
+          const list = element("div", "hw-rate-list");
+          selfRating = null;
+          selfRateButtons = [];
+          for (const option of node.options ?? []) {
+            const button = element(
+              "button",
+              "",
+              `${option.rating} ${option.label}`,
+            );
+            button.type = "button";
+            button.dataset.rating = String(option.rating);
+            button.addEventListener("click", () => {
+              selfRating = option.rating;
+              for (const other of selfRateButtons) {
+                other.classList.toggle("selected", other === button);
+              }
+              refreshInteractionPreview();
+            });
+            selfRateButtons.push(button);
+            list.append(button);
+          }
+          fieldset.append(list);
+          return fieldset;
+        }
+        case "reveal": {
+          const details = document.createElement("details");
+          details.append(element("summary", "", node.label ?? "展开"));
+          for (const child of node.children ?? []) {
+            details.append(renderNode(child));
+          }
+          if (node.open === "auto") details.open = true;
+          if (node.open === "after-submit") revealAfterSubmit.push(details);
+          return details;
+        }
+        case "actions":
+          return element("div", ""); // lite 前端统一用底部操作栏
+        case "button":
+          return element("div", ""); // 同上
+        case "annotation": {
+          const box = element("aside", "hw-text");
+          if (node.label) box.append(element("div", "muted", node.label));
+          const list = element("ul");
+          for (const item of node.items ?? []) list.append(element("li", "", item));
+          box.append(list);
+          return box;
+        }
+        case "tags": {
+          const box = element("div", "hw-tags");
+          if (node.label) box.append(element("div", "muted", node.label));
+          const list = element("ul");
+          for (const item of node.items ?? []) list.append(element("li", "", item));
+          box.append(list);
+          return box;
+        }
+        default: {
+          const box = element("pre", "muted");
+          box.textContent = JSON.stringify(node, null, 2);
+          return box;
+        }
+      }
+    }
+
+    function renderText(node, tag) {
+      if (node.role === "primary") {
+        const box = element(tag, "hw-text", node.text);
+        box.dataset.role = "primary";
+        return box;
+      }
+      if (node.role === "secondary") {
+        const box = element(tag, "hw-text", node.text);
+        box.dataset.role = "secondary";
+        return box;
+      }
+      if (node.role === "hint" || node.role === "explanation") {
+        const box = element(tag, "hw-text", node.text);
+        box.dataset.role = "hint";
+        return box;
+      }
+      return element(tag, "hw-text", node.text);
+    }
+
+    // ---------------------------------------------------------------------
+    // 交互收集 / 调试侧栏
+    // ---------------------------------------------------------------------
+    function collectValues() {
+      const values = {};
+      for (const [slot, input] of inputs) values[slot] = input.value ?? "";
+      for (const [slot, choice] of choices) {
+        const checked = [...choice.box.querySelectorAll("input:checked")].map((
+          input,
+        ) => input.value);
+        values[slot] = choice.multiple ? checked : (checked[0] ?? "");
+      }
+      return values;
+    }
+
+    function buildInteraction() {
+      if (currentInstance?.grading?.mode === "self") {
+        return selfRating === null ? null : { mode: "self", rating: selfRating };
+      }
+      return { mode: "auto", values: collectValues() };
+    }
+
+    function refreshInteractionPreview() {
+      if (!currentInstance) return;
+      const interaction = buildInteraction();
+      ui.interaction.textContent = interaction === null
+        ? "（还没有选择 self-rate）"
+        : JSON.stringify(interaction, null, 2);
+    }
+
+    function renderDebug(state) {
+      ui.summary.textContent = JSON.stringify(
+        {
+          title: state.title,
+          finished: state.finished,
+          progress: state.progress,
+          kind: state.instance?.kind ?? null,
+          mode: state.instance?.grading?.mode ?? null,
+          capabilities: state.instance?.capabilities ?? [],
+        },
+        null,
+        2,
+      );
+      ui.ir.textContent = state.instance
+        ? JSON.stringify(state.instance, null, 2)
+        : "（无当前题）";
+      ui.interaction.textContent = state.instance ? "（等待输入）" : "—";
+      refreshInteractionPreview();
+    }
+
+    // ---------------------------------------------------------------------
+    // 状态机
+    // ---------------------------------------------------------------------
+    async function request(path, method, body) {
+      const response = await fetch(path, {
+        method,
+        headers: body === undefined
+          ? { accept: "application/json" }
+          : { "content-type": "application/json", accept: "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const text = await response.text();
+      let data = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch {
+        data = null;
+      }
+      if (!response.ok) {
+        throw new Error(data?.error ?? `HTTP ${response.status}`);
+      }
+      return data;
+    }
+
+    async function loadState() {
+      try {
+        clearError();
+        setStatus("加载中…");
+        const next = await request("/api/state", "GET");
+        log("GET /api/state");
+        applyState(next);
+      } catch (error) {
+        showError(error);
+        setStatus("加载失败", true);
+      }
+    }
+
+    function applyState(next) {
+      state = next;
+      pendingState = null;
+      ui.next.hidden = true;
+      ui.submit.hidden = false;
+      ui.submit.disabled = false;
+      ui.feedback.replaceChildren();
+      ui.puzzle.replaceChildren();
+      ui.finished.style.display = "none";
+      inputs = new Map();
+      choices = new Map();
+      selfRating = null;
+      selfRateButtons = [];
+      revealAfterSubmit = [];
+      currentInstance = state.instance;
+      ui.title.textContent = state.title || "HeurAMS Lite";
+      const p = state.progress ?? {};
+      ui.progress.textContent = `${p.atom ?? ""} · ${p.phase ?? ""} · ${
+        Math.min((p.puzzleIndex ?? 0) + 1, p.puzzleCount ?? 0)
+      }/${p.puzzleCount ?? 0}`;
+      renderDebug(state);
+      if (state.finished) {
+        ui.puzzle.replaceChildren();
+        ui.submit.hidden = true;
+        ui.finished.style.display = "block";
+        ui.finishedText.textContent = `共完成 ${p.puzzleCount ?? 0} 道题。`;
+        log("本轮完成");
+        refreshInteractionPreview();
+        return;
+      }
+      if (!state.instance) {
+        showError("状态未完成但没有 PuzzleInstance");
+        return;
+      }
+      ui.puzzle.append(renderNode(state.instance.view));
+      refreshInteractionPreview();
+      setStatus("作答中");
+      $("copy-ir").disabled = false;
+    }
+
+    async function submit() {
+      if (busy || !currentInstance || pendingState) return;
+      const interaction = buildInteraction();
+      if (interaction === null) {
+        setStatus("请先选择自评分数", true);
+        return;
+      }
+      busy = true;
+      ui.submit.disabled = true;
+      setStatus("提交中…");
+      const started = performance.now();
+      try {
+        const response = await request("/api/interaction", "POST", interaction);
+        const ms = Math.round(performance.now() - started);
+        log(`POST /api/interaction (${ms}ms) rating=${response.outcome.rating}`);
+        pendingState = response.state;
+        ui.outcome.textContent = JSON.stringify(response.outcome, null, 2);
+        renderFeedback(response.outcome);
+        ui.submit.hidden = true;
+        ui.next.hidden = false;
+        ui.next.textContent = response.state.finished ? "查看完成情况" : "下一题";
+        ui.next.focus();
+        setStatus(`已提交 · rating ${response.outcome.rating}`);
+      } catch (error) {
+        showError(error);
+        setStatus("提交失败", true);
+        ui.submit.disabled = false;
+      } finally {
+        busy = false;
+      }
+    }
+
+    function renderFeedback(outcome) {
+      ui.feedback.replaceChildren();
+      const box = element(
+        "div",
+        `hw-feedback ${outcome.correct === false ? "bad" : "ok"}`,
+      );
+      box.append(
+        element(
+          "strong",
+          "",
+          outcome.correct === null
+            ? "已记录自评"
+            : outcome.correct
+            ? "回答正确"
+            : "有错误",
+        ),
+      );
+      box.append(document.createElement("br"));
+      if (outcome.details) {
+        const pre = element("pre", "", JSON.stringify(outcome.details, null, 2));
+        box.append(element("div", "muted", "每项结果"), pre);
+      }
+      box.append(element("div", "", `rating: ${outcome.rating}`));
+      if (currentInstance?.grading?.mode === "auto") {
+        box.append(
+          element("div", "muted", "正确答案"),
+          element(
+            "pre",
+            "",
+            JSON.stringify(currentInstance.grading.expected, null, 2),
+          ),
+        );
+      }
+      ui.feedback.append(box);
+      for (const details of revealAfterSubmit) details.open = true;
+    }
+
+    function goNext() {
+      if (pendingState === null) return;
+      const next = pendingState;
+      pendingState = null;
+      if (next.finished) {
+        applyState(next);
+      } else {
+        ui.next.hidden = true;
+        applyState(next);
+      }
+    }
+
+    async function resetSession() {
+      if (busy) return;
+      busy = true;
+      try {
+        clearError();
+        const next = await request("/api/reset", "POST");
+        log("POST /api/reset");
+        applyState(next);
+      } catch (error) {
+        showError(error);
+      } finally {
+        busy = false;
+      }
+    }
+
+    // ---------------------------------------------------------------------
+    // 事件
+    // ---------------------------------------------------------------------
+    $("submit").addEventListener("click", submit);
+    $("next").addEventListener("click", goNext);
+    $("refresh").addEventListener("click", loadState);
+    $("reset").addEventListener("click", resetSession);
+    $("restart").addEventListener("click", resetSession);
+    $("copy-ir").addEventListener("click", async () => {
+      if (!state?.instance) return;
+      try {
+        await navigator.clipboard.writeText(
+          JSON.stringify(state.instance, null, 2),
+        );
+        setStatus("IR 已复制");
+      } catch {
+        setStatus("复制失败（浏览器权限）", true);
+      }
+    });
+    $("toggle-sidebar").addEventListener("click", () => {
+      const body = $("sidebar-body");
+      body.hidden = !body.hidden;
+      $("toggle-sidebar").textContent = body.hidden ? "展开" : "折叠";
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      const target = event.target;
+      if (target instanceof HTMLTextAreaElement) return;
+      if (target instanceof HTMLButtonElement) return;
+      if (ui.next.hidden === false) return;
+      event.preventDefault();
+      submit();
+    });
+
+    log("lite 前端启动");
+    loadState();
+    </script>
+  </body>
+</html>

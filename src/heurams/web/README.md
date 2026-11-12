@@ -51,6 +51,20 @@ gitignore）。生产/部署时可只分发这三个静态文件 + 服务端。
 core 的 `gradePuzzle` 决定（open question 的 IR
 里答案可见——学习应用场景下的有意选择）。
 
+## Lite 调试前端
+
+`web/lite.html` 是**无构建步骤的单文件**前端：纯 HTML/CSS/JS，直接由服务端在
+`/lite` 提供（`web:build` 只负责复制文件）。适合快速看一题、排查 IR 或调试 API。
+
+- 左侧是极简 IR 渲染（text/heading/cloze/choices/input/self-rate/reveal/tags
+  等）；
+- 右侧是调试侧栏：状态摘要、完整 Puzzle IR（可复制）、提交前交互预览、 最近
+  `outcome`、事件日志；
+- 底部统一「提交 / 下一题」，自评题选择 0–5 后提交；`刷新`/`重置整轮` 直调 API；
+- 支持 `?` 无参数，和主前端共用同一个 `/api/*` 会话。
+
+打开：`deno task web:demo` 后访问 `http://127.0.0.1:8787/lite`。
+
 ## 交互约定
 
 - `input` / `cloze.blank`：文本槽 → `values[slot] = string`；

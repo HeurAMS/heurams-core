@@ -68,6 +68,10 @@ function assets(): WebAssetMap {
     body: "body{}",
     contentType: "text/css; charset=utf-8",
   });
+  map.set("/lite", {
+    body: "<html>lite</html>",
+    contentType: "text/html; charset=utf-8",
+  });
   return map;
 }
 

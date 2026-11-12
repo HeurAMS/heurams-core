@@ -8,6 +8,7 @@
  *   build/web/index.html
  *   build/web/styles.css
  *   build/web/app.js（含 IR 渲染器，无 Deno API）
+ *   build/web/lite.html（单文件精简前端 + 调试侧栏）
  * @module
  */
 
@@ -58,6 +59,7 @@ async function main(argv: readonly string[]): Promise<number> {
   await Promise.all([
     Deno.copyFile(`${webDirectory}index.html`, `${output}index.html`),
     Deno.copyFile(`${webDirectory}styles.css`, `${output}styles.css`),
+    Deno.copyFile(`${webDirectory}lite.html`, `${output}lite.html`),
   ]);
   console.log(`Web 产物已写入: ${output}`);
   return 0;

@@ -71,6 +71,7 @@ async function main(argv: readonly string[]): Promise<number> {
   });
   const url = `http://${options.hostname}:${server.addr.port}/`;
   console.log(`HeurAMS Web Demo: ${url}`);
+  console.log(`Lite 调试前端: ${url}lite`);
   console.log(`仓库: ${options.repo}`);
   console.log(
     options.showcase

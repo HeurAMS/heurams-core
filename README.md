@@ -86,7 +86,8 @@ deno task repo:review -- --all
 deno task repo:review -- --auto     # smoke test
 
 # 浏览器 Web demo（先构建前端，再启动 HTTP 服务）
-deno task web:demo                  # http://127.0.0.1:8787/
+deno task web:demo                  # http://127.0.0.1:8787/（完整前端）
+                                    # 精简调试前端: http://127.0.0.1:8787/lite
 deno task web:demo -- --showcase    # recognition/cloze/mcq 三型 showcase
 ```
 

@@ -89,6 +89,8 @@ export async function loadWebAssets(
     ["/index.html", "index.html", "text/html; charset=utf-8"],
     ["/app.js", "app.js", "text/javascript; charset=utf-8"],
     ["/styles.css", "styles.css", "text/css; charset=utf-8"],
+    ["/lite", "lite.html", "text/html; charset=utf-8"],
+    ["/lite.html", "lite.html", "text/html; charset=utf-8"],
   ] as const;
 
   const assets = new Map<string, WebAsset>();
@@ -105,7 +107,7 @@ export async function loadWebAssets(
 
 /** 检查某个静态资源是否存在（启动时给出友好错误） */
 export function assertWebAssets(assets: WebAssetMap): void {
-  for (const path of ["/", "/app.js", "/styles.css"]) {
+  for (const path of ["/", "/app.js", "/styles.css", "/lite"]) {
     requireAsset(assets, path);
   }
 }
