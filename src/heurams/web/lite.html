@@ -313,6 +313,27 @@
           <button id="copy-ir" type="button">复制 IR</button>
           <button id="toggle-sidebar" type="button">折叠</button>
         </div>
+        <div class="debug-block">
+          <h3>调试按钮</h3>
+          <div class="debug-actions">
+            <button id="debug-fail" type="button"
+              title="quick_fail：直接 rating 3">
+              快速失败 (3)
+            </button>
+            <button id="debug-pass" type="button"
+              title="quick_pass：直接 rating 5">
+              快速通过 (5)
+            </button>
+            <button id="debug-fill" type="button">填充正确答案</button>
+            <button id="debug-copy-interaction" type="button">
+              复制当前交互
+            </button>
+          </div>
+          <p class="debug-note">
+            绕过当前题直接上报 rating（参考经典 HeurAMS 的 quick_pass /
+            quick_fail，仅 demo/调试使用）。
+          </p>
+        </div>
         <div id="sidebar-body">
           <div class="debug-block">
             <h3>状态摘要</h3>
@@ -609,6 +630,114 @@
       return { mode: "auto", values: collectValues() };
     }
 
+    function buildCorrectInteraction() {
+      if (!currentInstance) return null;
+      if (currentInstance.grading?.mode === "self") {
+        return { mode: "self", rating: 5 };
+      }
+      const values = {};
+      for (
+        const [slot, expected] of Object.entries(
+          currentInstance.grading?.expected ?? {},
+        )
+      ) {
+        values[slot] = Array.isArray(expected) ? [...expected] : expected;
+      }
+      return { mode: "auto", values };
+    }
+
+    /** 把交互写回 DOM（调试填充/预览用） */
+    function fillInteractionIntoDom(interaction) {
+      if (!interaction || !currentInstance) return;
+      if (interaction.mode === "self") {
+        selfRating = interaction.rating;
+        for (const button of selfRateButtons) {
+          button.classList.toggle(
+            "selected",
+            button.dataset.rating === String(interaction.rating),
+          );
+        }
+        refreshInteractionPreview();
+        return;
+      }
+      for (const [slot, raw] of Object.entries(interaction.values ?? {})) {
+        const fieldset = document.querySelector(
+          `.hw-choices[data-slot="${CSS.escape(slot)}"]`,
+        );
+        if (fieldset) {
+          const answers = Array.isArray(raw) ? raw : [raw];
+          for (const input of fieldset.querySelectorAll("input")) {
+            input.checked = answers.includes(input.value);
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+          continue;
+        }
+        const input = document.querySelector(
+          `[data-slot="${CSS.escape(slot)}"]`,
+        );
+        if (input) {
+          input.value = Array.isArray(raw) ? raw[0] ?? "" : raw;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }
+      refreshInteractionPreview();
+    }
+
+    function fillCorrectAnswers() {
+      if (busy || !currentInstance || state?.finished) return;
+      const interaction = buildCorrectInteraction();
+      if (interaction === null) return;
+      fillInteractionIntoDom(interaction);
+      log("调试: 填充正确答案");
+      setStatus("已填充正确答案（调试）");
+    }
+
+    /** 参考经典 HeurAMS quick_pass/quick_fail：直接上报 rating，跳过当前题判分 */
+    async function debugRate(rating, label) {
+      if (busy || !state || state.finished || pendingState !== null) return;
+      busy = true;
+      ui.submit.disabled = true;
+      setStatus(`调试 ${label}：提交 rating ${rating}…`);
+      try {
+        const response = await request("/api/debug/rate", "POST", { rating });
+        log(`POST /api/debug/rate rating=${rating} (${label})`);
+        applyState(response.state);
+        ui.outcome.textContent = JSON.stringify(
+          { debug: true, rating: response.rating, label },
+          null,
+          2,
+        );
+        const note = element("div", "hw-feedback ok");
+        note.append(
+          element("strong", "", `调试直接上报：${label}`),
+          document.createElement("br"),
+          element("div", "", `rating: ${rating}`),
+        );
+        ui.feedback.replaceChildren(note);
+        setStatus(`调试 ${label} 完成 · rating ${rating}`);
+      } catch (error) {
+        showError(error);
+        setStatus("调试上报失败", true);
+      } finally {
+        busy = false;
+        ui.submit.disabled = false;
+      }
+    }
+
+    async function copyCurrentInteraction() {
+      const interaction = buildInteraction();
+      if (interaction === null) {
+        setStatus("还没有可复制的交互", true);
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(interaction, null, 2));
+        setStatus("当前交互已复制");
+      } catch {
+        setStatus("复制失败（浏览器权限）", true);
+      }
+    }
+
     function refreshInteractionPreview() {
       if (!currentInstance) return;
       const interaction = buildInteraction();
@@ -818,6 +947,13 @@
     $("refresh").addEventListener("click", loadState);
     $("reset").addEventListener("click", resetSession);
     $("restart").addEventListener("click", resetSession);
+    $("debug-fail").addEventListener("click", () => debugRate(3, "快速失败"));
+    $("debug-pass").addEventListener("click", () => debugRate(5, "快速通过"));
+    $("debug-fill").addEventListener("click", fillCorrectAnswers);
+    $("debug-copy-interaction").addEventListener(
+      "click",
+      copyCurrentInteraction,
+    );
     $("copy-ir").addEventListener("click", async () => {
       if (!state?.instance) return;
       try {

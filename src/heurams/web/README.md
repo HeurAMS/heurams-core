@@ -60,6 +60,9 @@ core 的 `gradePuzzle` 决定（open question 的 IR
   等）；
 - 右侧是调试侧栏：状态摘要、完整 Puzzle IR（可复制）、提交前交互预览、 最近
   `outcome`、事件日志；
+- **调试按钮**（参考经典 HeurAMS `quick_pass` / `quick_fail`）： `快速失败 (3)`
+  / `快速通过 (5)` 绕过当前题直接上报 rating； `填充正确答案` 把
+  expected/self-rate 写进表单；`复制当前交互` 复制将发送的 `PuzzleInteraction`；
 - 底部统一「提交 / 下一题」，自评题选择 0–5 后提交；`刷新`/`重置整轮` 直调 API；
 - 支持 `?` 无参数，和主前端共用同一个 `/api/*` 会话。
 

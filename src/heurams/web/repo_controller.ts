@@ -6,6 +6,7 @@
  */
 
 import { LearningMachine } from "../machine/mod.ts";
+import type { Rating } from "../models/particles/mod.ts";
 import { sm2Algorithm } from "../models/algorithms/mod.ts";
 import {
   type Atom,
@@ -63,6 +64,11 @@ export async function createRepoController(
     },
     async reset(): Promise<WebPuzzleState> {
       session = await startSession(options);
+      return stateOf(session);
+    },
+    debugRate(rating: Rating): WebPuzzleState {
+      // 参考经典 HeurAMS 的 quick_pass/quick_fail：绕过当前题直接上报 rating
+      session.machine.report(rating);
       return stateOf(session);
     },
   };

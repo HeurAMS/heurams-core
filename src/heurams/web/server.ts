@@ -7,7 +7,12 @@
  * @module
  */
 
-import type { WebErrorResponse, WebSessionController } from "./protocol.ts";
+import type { Rating } from "../models/particles/mod.ts";
+import type {
+  WebDebugRateResponse,
+  WebErrorResponse,
+  WebSessionController,
+} from "./protocol.ts";
 import { WEB_API } from "./protocol.ts";
 
 /** 一个静态资源（HTML/CSS/JS 都是 UTF-8 文本） */
@@ -55,6 +60,27 @@ export function createWebHandler(
       if (url.pathname === WEB_API.reset) {
         if (request.method !== "POST") return methodNotAllowed("POST");
         return json(await controller.reset());
+      }
+
+      if (url.pathname === WEB_API.debugRate) {
+        if (request.method !== "POST") return methodNotAllowed("POST");
+        const body = await readJson(request);
+        const rating = (body as { rating?: unknown })?.rating;
+        if (!isRating(rating)) {
+          return json<WebErrorResponse>(
+            { error: "debug rate 的 rating 必须是 0–5 的整数" },
+            400,
+          );
+        }
+        if (typeof controller.debugRate !== "function") {
+          return json<WebErrorResponse>(
+            { error: "当前 controller 不支持 debugRate" },
+            501,
+          );
+        }
+        const state = controller.debugRate(rating);
+        const response: WebDebugRateResponse = { rating, state };
+        return json(response);
       }
 
       if (request.method === "GET") {
@@ -142,4 +168,9 @@ function isInteractionShaped(value: unknown): boolean {
   }
   const mode = (value as Record<string, unknown>)["mode"];
   return mode === "auto" || mode === "self";
+}
+
+function isRating(value: unknown): value is Rating {
+  return typeof value === "number" && Number.isInteger(value) &&
+    value >= 0 && value <= 5;
 }

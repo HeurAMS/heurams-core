@@ -6,6 +6,7 @@
  * @module
  */
 
+import type { Rating } from "../models/particles/mod.ts";
 import type {
   PuzzleInstance,
   PuzzleInteraction,
@@ -41,6 +42,11 @@ export interface WebSessionController {
   state(): WebPuzzleState;
   submit(interaction: PuzzleInteraction): WebInteractionResponse;
   reset(): Promise<WebPuzzleState>;
+  /**
+   * 调试用：绕过当前题直接上报 rating（参考经典 HeurAMS 的 quick_pass/quick_fail）。
+   * 仅 demo/调试前端使用；未实现时 /api/debug/rate 返回 501。
+   */
+  debugRate?(rating: Rating): WebPuzzleState;
 }
 
 /** API 错误响应 */
@@ -53,4 +59,16 @@ export const WEB_API = {
   state: "/api/state",
   interaction: "/api/interaction",
   reset: "/api/reset",
+  debugRate: "/api/debug/rate",
 } as const;
+
+/** 调试 rating 请求 */
+export interface WebDebugRateRequest {
+  rating: Rating;
+}
+
+/** 调试 rating 响应 */
+export interface WebDebugRateResponse {
+  rating: Rating;
+  state: WebPuzzleState;
+}

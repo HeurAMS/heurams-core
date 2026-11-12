@@ -6,8 +6,13 @@
  * @module
  */
 
+import { ADVANCE_RATING } from "../machine/mod.ts";
 import { sm2Algorithm } from "../models/algorithms/mod.ts";
-import { type Clock, createLispiteExpander } from "../models/particles/mod.ts";
+import {
+  type Clock,
+  createLispiteExpander,
+  type Rating,
+} from "../models/particles/mod.ts";
 import { gradePuzzle } from "../puzzles/grade.ts";
 import type { PuzzleInstance, PuzzleInteraction } from "../puzzles/ir.ts";
 import { PuzzleLibrary } from "../puzzles/library.ts";
@@ -106,6 +111,13 @@ export async function createShowcaseController(
     reset(): Promise<WebPuzzleState> {
       index = 0;
       return Promise.resolve(state());
+    },
+    debugRate(rating: Rating): WebPuzzleState {
+      // showcase 没有 machine；调试语义简化为：及格才前进，否则留在当前题
+      if (rating >= ADVANCE_RATING) {
+        index = Math.min(index + 1, instances.length);
+      }
+      return state();
     },
   };
 }

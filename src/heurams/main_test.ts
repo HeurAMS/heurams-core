@@ -35,6 +35,7 @@ const EMPTY_STATE: WebPuzzleState = {
 class FakeController implements WebSessionController {
   readonly submissions: PuzzleInteraction[] = [];
   resets = 0;
+  debugRatings: number[] = [];
 
   state(): WebPuzzleState {
     return EMPTY_STATE;
@@ -51,6 +52,11 @@ class FakeController implements WebSessionController {
   reset(): Promise<WebPuzzleState> {
     this.resets += 1;
     return Promise.resolve(EMPTY_STATE);
+  }
+
+  debugRate(rating: number): WebPuzzleState {
+    this.debugRatings.push(rating);
+    return EMPTY_STATE;
   }
 }
 
@@ -107,6 +113,28 @@ Deno.test("POST /api/interaction 转发交互并返回 outcome", async () => {
   const body = await response.json() as WebInteractionResponse;
   assertEquals(body.outcome.rating, 4);
   assertEquals(controller.submissions, [interaction]);
+});
+
+Deno.test("POST /api/debug/rate 直接上报 rating（调试）", async () => {
+  const { controller, handler } = makeHandler();
+  const response = await handler(
+    new Request("http://localhost/api/debug/rate", {
+      method: "POST",
+      body: JSON.stringify({ rating: 5 }),
+    }),
+  );
+  assertEquals(response.status, 200);
+  const body = await response.json() as { rating: number };
+  assertEquals(body.rating, 5);
+  assertEquals(controller.debugRatings, [5]);
+
+  const bad = await handler(
+    new Request("http://localhost/api/debug/rate", {
+      method: "POST",
+      body: JSON.stringify({ rating: 9 }),
+    }),
+  );
+  assertEquals(bad.status, 400);
 });
 
 Deno.test("POST /api/reset 重置 controller", async () => {
