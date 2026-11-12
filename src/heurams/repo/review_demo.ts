@@ -23,11 +23,7 @@ import { type LearningConfig, resolveSelectionOptions } from "../config/mod.ts";
 import { selectAtoms, type SelectionOptions } from "../machine/selection.ts";
 import { createStoredSession } from "../machine/session_store.ts";
 import { createDefaultAlgorithmRegistry } from "../models/algorithms/mod.ts";
-import {
-  type Atom,
-  type Clock,
-  createLispiteExpander,
-} from "../models/particles/mod.ts";
+import { type Clock, createLispiteExpander } from "../models/particles/mod.ts";
 import type { PuzzleInstance, PuzzleInteraction } from "../puzzles/ir.ts";
 import { PuzzleLibrary } from "../puzzles/library.ts";
 import { createSeed } from "../puzzles/rng.ts";

@@ -7,7 +7,7 @@
  * - API 协议见 web/protocol.ts。
  *
  * 用法：
- *   deno task web:demo                 # 构建前端并启动（默认 build/repo-cngk，复习 2 个原子）
+ *   deno task web:demo                 # 构建前端并启动（默认 build/repo-cngk，配置选材）
  *   deno task web:demo -- --showcase   # 三种 legacy 题型 showcase
  *   deno task web:demo -- --all        # 复习全部原子（注意 950 个）
  * @module
@@ -114,7 +114,7 @@ function parseArgs(argv: readonly string[]): CliOptions {
     hostname: "127.0.0.1",
     repo: DEFAULT_REPO,
     assets: DEFAULT_ASSETS,
-    limit: 2,
+    limit: undefined,
     all: false,
     showcase: false,
     help: false,
@@ -197,7 +197,7 @@ function helpText(): string {
   --port/-p <n>    端口（默认 8787）
   --host <addr>    监听地址（默认 127.0.0.1）
   --repo <dir>     v2 源仓库或分发内容包目录（默认 build/repo-cngk）
-  --limit <n>      覆盖本次新原子配额（默认 2；--all 表示全部）
+  --limit <n>      覆盖本次新原子配额（默认取 LearningConfig；--all 表示全部）
   --all            复习全部原子（含未到期）
   --config <file>  LearningConfig（JSON/TOML）
   --algorithm <n>  覆盖算法（SM-2/NSP-0/SM-15M/FSRS）

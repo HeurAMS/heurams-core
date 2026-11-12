@@ -14,7 +14,7 @@
  * 用法（在 src/heurams 下）：
  *   deno run --allow-read --allow-write repo/pack_cli.ts
  *   deno run --allow-read --allow-write repo/pack_cli.ts --repo <v2目录> --out <输出目录> \
- *     [--version 0.1.0] [--force] [--include-state]
+ *     [--version 0.1.0] [--force] [--include-state] [--sign-key <私钥文件>] [--keygen]
  *
  * 默认源仓库 `build/repo-cngk`、输出目录 `build/packages`（与 review_demo 一致，
  * 从本文件位置推导 heurams-core 路径）。
@@ -30,6 +30,11 @@ import {
   packRepoSnapshot,
 } from "./pack.ts";
 import { encodeAlgodataFile } from "./snapshot.ts";
+import {
+  generatePackageKeyPair,
+  SIGNATURE_FILE_NAME,
+  signPackage,
+} from "./signature.ts";
 import { RepoError } from "./types.ts";
 
 /** 默认 v2 源仓库目录（heurams-core/build/repo-cngk） */
@@ -50,6 +55,10 @@ export interface PackCliArgs {
   version?: string;
   force: boolean;
   includeState: boolean;
+  /** Ed25519 私钥文件（base64url PKCS#8）；提供时写 signature.json */
+  signKey?: string;
+  /** 生成密钥对并打印，不打包 */
+  keygen: boolean;
   help: boolean;
 }
 
@@ -112,7 +121,13 @@ export async function writePackageDirectory(
     // --force 覆盖时清掉本次不写的旧包文件（例如上次 --include-state 留下的 seed），
     // 保证目录内容与本次请求一致
     if (existed && options.force === true) {
-      for (const name of Object.values(PACKAGE_FILE_NAMES)) {
+      // 旧 signature.json 也清掉：签名由调用方在写完后按需补写
+      for (
+        const name of [
+          ...Object.values(PACKAGE_FILE_NAMES),
+          SIGNATURE_FILE_NAME,
+        ]
+      ) {
         if (plannedNames.has(name)) continue;
         await removeIfExists(joinPath(targetDirectory, name));
       }
@@ -160,6 +175,14 @@ export async function main(argv: readonly string[]): Promise<number> {
     return 0;
   }
 
+  if (args.keygen) {
+    const keyPair = await generatePackageKeyPair();
+    console.log("Ed25519 内容包密钥（请安全保存，私钥不要提交到仓库）：");
+    console.log(`privateKey=${keyPair.privateKey}`);
+    console.log(`publicKey=${keyPair.publicKey}`);
+    return 0;
+  }
+
   try {
     // 源仓库必须是 v2：DenoRepoStore.load 会按 v2 契约解析并校验内容指纹
     const snapshot = await new DenoRepoStore(args.repo).load();
@@ -172,6 +195,21 @@ export async function main(argv: readonly string[]): Promise<number> {
       force: args.force,
       includeState: args.includeState,
     });
+    if (args.signKey !== undefined) {
+      const privateKey = (await Deno.readTextFile(args.signKey)).trim();
+      const signature = await signPackage(packed.meta.contentHash, privateKey);
+      const signatureBytes = new TextEncoder().encode(
+        `${JSON.stringify(signature, null, 2)}\n`,
+      );
+      await Deno.writeFile(
+        joinPath(targetDirectory, SIGNATURE_FILE_NAME),
+        signatureBytes,
+      );
+      written.push({
+        name: SIGNATURE_FILE_NAME,
+        bytes: signatureBytes.byteLength,
+      });
+    }
     printReport(args, packed, targetDirectory, written);
     return 0;
   } catch (error) {
@@ -189,6 +227,7 @@ export function parsePackArgs(argv: readonly string[]): PackCliArgs {
     out: DEFAULT_OUT_DIR,
     force: false,
     includeState: false,
+    keygen: false,
     help: false,
   };
 
@@ -214,6 +253,12 @@ export function parsePackArgs(argv: readonly string[]): PackCliArgs {
         break;
       case "--include-state":
         args.includeState = true;
+        break;
+      case "--sign-key":
+        args.signKey = requireValue(argv, ++index, arg);
+        break;
+      case "--keygen":
+        args.keygen = true;
         break;
       case "--help":
       case "-h":

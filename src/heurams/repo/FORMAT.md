@@ -131,6 +131,7 @@ deno task repo:pack
 #   repo.snapshot.json   （内容+策略+puzzles，algodata 被剥离为空）
 #   package.json         （formatVersion/package/version/contentHash/title/...）
 #   algodata.seed.json   （仅 --include-state 时生成，属于迁移种子，不是内容）
+#   signature.json       （仅 --sign-key 时生成，Ed25519 内容签名）
 ```
 
 - `RepoSnapshot.contentHash` 不覆盖 algodata，所以剥离状态后 hash 不变；
@@ -150,6 +151,42 @@ await store.saveAlgodata(updatedAlgodata); // 用户状态单独写回
 - 浏览器：读取包里的 `repo.snapshot.json`，用 `writeOpfsSnapshot` 导入 OPFS
   snapshot 布局； `opfs_store.ts` 的 snapshot 布局正是对应这种分发形态；
 - Web demo 的 `--repo` 也接受内容包目录（`repo_store.ts` 自动识别）。
+
+### 签名与远端加载
+
+```sh
+# 生成密钥对（打印 privateKey/publicKey；私钥请安全保存）
+deno task repo:pack -- --keygen
+
+# 打包并签名（私钥文件内容为一行 base64url(PKCS#8)）
+deno task repo:pack -- --sign-key /path/to/ed25519.key
+```
+
+- `signature.json` 用 Ed25519 签 `contentHash` 的 UTF-8
+  字节，签名不改变内容包字节；
+- 本地校验：
+
+```ts
+const store = new DenoSnapshotRepoStore(packageDir, {
+  verifyPublicKey: "base64url(raw-32B-public-key)",
+  requireSignature: true,
+});
+```
+
+- 远端目录式内容包（HTTP(S)）：
+
+```ts
+import { fetchRemotePackage } from "./repo/remote.ts";
+const pkg = await fetchRemotePackage(
+  "https://example.com/packages/cngk-t/0.1.0/",
+  {
+    verify: true, // 有签名必须验过；true 时缺签名也报错
+  },
+);
+```
+
+`RemoteSnapshotRepoStore` 提供只读 `RepoStore` 包装；`algodata`
+仍是本地用户状态。 签名/内容哈希只防篡改，不提供私钥托管或自动更新。
 
 ## 加载与组装
 

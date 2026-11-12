@@ -26,6 +26,11 @@ import {
   parsePackArgs,
   writePackageDirectory,
 } from "./pack_cli.ts";
+import {
+  generatePackageKeyPair,
+  SIGNATURE_FILE_NAME,
+  signPackage,
+} from "./signature.ts";
 import { DenoSnapshotRepoStore, readPackageMeta } from "./snapshot_store.ts";
 import {
   decodeAlgodataFile,
@@ -360,6 +365,76 @@ Deno.test({
 });
 
 Deno.test({
+  name: "snapshot_store: Ed25519 签名验签（缺签/坏签/固定公钥）",
+  ignore: !fsPermissions,
+  permissions: { read: true, write: true },
+  fn: async () => {
+    const root = await Deno.makeTempDir({ prefix: "heurams-pack-sign-" });
+    try {
+      const source = sampleSnapshot();
+      const keyPair = await generatePackageKeyPair();
+      const signature = await signPackage(
+        source.contentHash,
+        keyPair.privateKey,
+      );
+      await writeContentPackageFixture(root, source);
+      await Deno.writeFile(
+        `${root}/${SIGNATURE_FILE_NAME}`,
+        new TextEncoder().encode(JSON.stringify(signature)),
+      );
+
+      // 固定公钥 → 校验通过
+      const verified = await new DenoSnapshotRepoStore(root, {
+        verifyPublicKey: keyPair.publicKey,
+        requireSignature: true,
+      }).load();
+      assertEquals(verified.contentHash, source.contentHash);
+
+      // 固定公钥不匹配 → 拒绝
+      const other = await generatePackageKeyPair();
+      await assertRejects(
+        () =>
+          new DenoSnapshotRepoStore(root, {
+            verifyPublicKey: other.publicKey,
+          }).load(),
+        RepoError,
+      );
+
+      // 签名内容与快照 contentHash 不匹配 → 验签失败
+      const wrongSignature = await signPackage(
+        "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        keyPair.privateKey,
+      );
+      await Deno.writeFile(
+        `${root}/${SIGNATURE_FILE_NAME}`,
+        new TextEncoder().encode(JSON.stringify(wrongSignature)),
+      );
+      await assertRejects(
+        () =>
+          new DenoSnapshotRepoStore(root, {
+            verifyPublicKey: keyPair.publicKey,
+          }).load(),
+        RepoError,
+      );
+
+      // requireSignature 但缺签名 → 拒绝
+      await Deno.remove(`${root}/${SIGNATURE_FILE_NAME}`);
+      await assertRejects(
+        () =>
+          new DenoSnapshotRepoStore(root, {
+            verifyPublicKey: keyPair.publicKey,
+            requireSignature: true,
+          }).load(),
+        RepoError,
+        "签名",
+      );
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
   name: "snapshot_store: saveAlgodata 原子写并重载正确",
   ignore: !fsPermissions,
   permissions: { read: true, write: true },
@@ -672,6 +747,51 @@ Deno.test({
       );
       const loaded = await new DenoSnapshotRepoStore(target).load();
       assertEquals(loaded.algodata, source.algodata);
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: "CLI: --sign-key 写 signature.json，snapshot store 可验签",
+  ignore: !fsPermissions,
+  permissions: { read: true, write: true },
+  fn: async () => {
+    const root = await Deno.makeTempDir({ prefix: "heurams-pack-cli-" });
+    try {
+      const sourceDirectory = `${root}/repo`;
+      const outDirectory = `${root}/packages`;
+      await writeV2SourceRepo(sourceDirectory, sampleSnapshot());
+      const keyPair = await generatePackageKeyPair();
+      const keyPath = `${root}/key.txt`;
+      await Deno.writeTextFile(keyPath, `${keyPair.privateKey}\n`);
+
+      assertEquals(
+        await main([
+          "--repo",
+          sourceDirectory,
+          "--out",
+          outDirectory,
+          "--sign-key",
+          keyPath,
+        ]),
+        0,
+      );
+
+      const packageNames = await readDirNames(outDirectory);
+      assertEquals(packageNames.length, 1);
+      const target = `${outDirectory}/${packageNames[0]}`;
+      assert(
+        (await readDirNames(target)).includes(SIGNATURE_FILE_NAME),
+        "应写出 signature.json",
+      );
+
+      const loaded = await new DenoSnapshotRepoStore(target, {
+        verifyPublicKey: keyPair.publicKey,
+        requireSignature: true,
+      }).load();
+      assertEquals(loaded.payload, sampleSnapshot().payload);
     } finally {
       await Deno.remove(root, { recursive: true });
     }

@@ -99,7 +99,7 @@ export async function createShowcaseController(
 
   return {
     state,
-    async submit(
+    submit(
       interaction: PuzzleInteraction,
     ): Promise<WebInteractionResponse> {
       const instance = instances[index];
@@ -108,18 +108,18 @@ export async function createShowcaseController(
       }
       const outcome = gradePuzzle(instance, interaction);
       index += 1;
-      return { outcome, state: state() };
+      return Promise.resolve({ outcome, state: state() });
     },
     reset(): Promise<WebPuzzleState> {
       index = 0;
       return Promise.resolve(state());
     },
-    async debugRate(rating: Rating): Promise<WebPuzzleState> {
+    debugRate(rating: Rating): Promise<WebPuzzleState> {
       // showcase 没有 machine；调试语义简化为：及格才前进，否则留在当前题
       if (rating >= ADVANCE_RATING) {
         index = Math.min(index + 1, instances.length);
       }
-      return state();
+      return Promise.resolve(state());
     },
   };
 }

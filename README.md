@@ -89,6 +89,9 @@ deno task repo:convert /path/to/classic-repo /path/to/new-repo
 deno task repo:pack
 # 自定义路径/版本：
 deno task repo:pack -- --repo /abs/path/repo-cngk --out /abs/path/packages --version 0.2.0
+# 密钥 + 签名（可选）：
+deno task repo:pack -- --keygen
+deno task repo:pack -- --sign-key build/keys/ed25519.key
 
 # 终端里真实复习 cngk（TUI 参考前端；默认 5 个新原子）
 deno task repo:review
@@ -165,7 +168,8 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
 
 ## 已知边界（非核心）
 
-- 仓库分发还没有签名/远程更新/增量下载；`repo:pack` 目前是本地目录产物。
+- 内容包已有 Ed25519 签名和远端目录式加载，但仍无
+  zip/压缩、增量下载、自动更新/回滚； `repo:pack` 目前是本地目录产物。
 - Web/移动端只有参考实现（TUI + Web），还没有正式产品级前端；IR
   版本升级策略待定。
 - cngk 仍走 legacy `__origin__` 适配；可以逐步迁移到

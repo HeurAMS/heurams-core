@@ -19,6 +19,12 @@ import {
   PACKAGE_FILE_NAMES,
   type PackageMeta,
 } from "./pack.ts";
+import {
+  assertPackageSignature,
+  type PackageSignature,
+  SIGNATURE_FILE_NAME,
+  verifyPackage,
+} from "./signature.ts";
 import { V2_FILE_NAMES } from "./paths.ts";
 import {
   assertRepoSnapshot,
@@ -33,12 +39,30 @@ import {
   type RepoStore,
 } from "./types.ts";
 
+/** 内容包验签选项 */
+export interface SnapshotRepoStoreOptions {
+  /** 固定的 Ed25519 公钥（base64url raw 32B）；提供时校验 signature.json */
+  verifyPublicKey?: string;
+  /** 要求内容包必须带签名（需要同时提供 verifyPublicKey） */
+  requireSignature?: boolean;
+}
+
 /** 内容包目录布局下的 RepoStore（Deno 文件系统） */
 export class DenoSnapshotRepoStore implements RepoStore {
   readonly directory: string;
+  readonly options: SnapshotRepoStoreOptions;
 
-  constructor(directory: string) {
+  constructor(
+    directory: string,
+    options: SnapshotRepoStoreOptions = {},
+  ) {
+    if (
+      options.requireSignature === true && options.verifyPublicKey === undefined
+    ) {
+      throw new RepoError("requireSignature 需要同时提供 verifyPublicKey");
+    }
     this.directory = directory;
+    this.options = options;
   }
 
   /**
@@ -71,6 +95,8 @@ export class DenoSnapshotRepoStore implements RepoStore {
       );
     }
 
+    await this.verifySignatureIfPresent(snapshot);
+
     const algodataPath = joinPath(this.directory, V2_FILE_NAMES.algodata);
     const algodataBytes = await readOptionalBytes(algodataPath);
     if (algodataBytes === null) return snapshot;
@@ -80,6 +106,45 @@ export class DenoSnapshotRepoStore implements RepoStore {
     // algodata 不参与 contentHash，重新整体校验只是确认合并结果仍然合法
     assertRepoSnapshot(merged);
     return merged;
+  }
+
+  /**
+   * 校验可选的 signature.json
+   *
+   * - 无签名文件：requireSignature 时抛错，否则跳过（兼容旧包）；
+   * - 有签名文件：结构非法直接抛错；提供了 verifyPublicKey 时验签并比对公钥；
+   *   未提供公钥时只做结构校验（调用方明确没有固定公钥）。
+   */
+  private async verifySignatureIfPresent(
+    snapshot: RepoSnapshot,
+  ): Promise<void> {
+    const path = joinPath(this.directory, SIGNATURE_FILE_NAME);
+    const bytes = await readOptionalBytes(path);
+    if (bytes === null) {
+      if (this.options.requireSignature === true) {
+        throw new RepoError(`内容包缺少签名文件: ${path}`);
+      }
+      return;
+    }
+
+    let signature: PackageSignature;
+    try {
+      const value = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+      assertPackageSignature(value);
+      signature = value;
+    } catch (error) {
+      throw new RepoError(`内容包签名格式非法: ${path}`, { cause: error });
+    }
+
+    const publicKey = this.options.verifyPublicKey;
+    if (publicKey === undefined) return;
+    if (signature.publicKey !== publicKey) {
+      throw new RepoError("内容包签名公钥与固定公钥不匹配");
+    }
+    const valid = await verifyPackage(snapshot.contentHash, signature);
+    if (!valid) {
+      throw new RepoError(`内容包签名校验失败: ${path}`);
+    }
   }
 
   /**

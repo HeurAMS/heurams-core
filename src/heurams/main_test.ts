@@ -41,7 +41,7 @@ class FakeController implements WebSessionController {
     return EMPTY_STATE;
   }
 
-  async submit(
+  submit(
     interaction: PuzzleInteraction,
   ): Promise<WebInteractionResponse> {
     this.submissions.push(interaction);
