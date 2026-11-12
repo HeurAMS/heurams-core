@@ -26,6 +26,8 @@ import {
   parsePackArgs,
   writePackageDirectory,
 } from "./pack_cli.ts";
+import { CONTENT_ENVELOPE_EXTENSION } from "./envelope.ts";
+import { readContentEnvelopeFile } from "./envelope_deno.ts";
 import {
   generatePackageKeyPair,
   SIGNATURE_FILE_NAME,
@@ -747,6 +749,48 @@ Deno.test({
       );
       const loaded = await new DenoSnapshotRepoStore(target).load();
       assertEquals(loaded.algodata, source.algodata);
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: "CLI: --envelope 额外写单文件 .heur，可读回",
+  ignore: !fsPermissions,
+  permissions: { read: true, write: true },
+  fn: async () => {
+    const root = await Deno.makeTempDir({ prefix: "heurams-pack-cli-" });
+    try {
+      const sourceDirectory = `${root}/repo`;
+      const outDirectory = `${root}/packages`;
+      const source = sampleSnapshot();
+      await writeV2SourceRepo(sourceDirectory, source);
+
+      assertEquals(
+        await main([
+          "--repo",
+          sourceDirectory,
+          "--out",
+          outDirectory,
+          "--envelope",
+        ]),
+        0,
+      );
+
+      const packageNames = await readDirNames(outDirectory);
+      assertEquals(packageNames.length, 2); // 目录 + .heur
+      const heurName = packageNames.find((name) =>
+        name.endsWith(CONTENT_ENVELOPE_EXTENSION)
+      );
+      assert(heurName !== undefined);
+      const envelope = await readContentEnvelopeFile(
+        `${outDirectory}/${heurName}`,
+      );
+      assertEquals(envelope.meta.contentHash, source.contentHash);
+      assertEquals(envelope.snapshot.contentHash, source.contentHash);
+      assertEquals(envelope.snapshot.algodata, []);
+      assertEquals(envelope.snapshot.payload, source.payload);
     } finally {
       await Deno.remove(root, { recursive: true });
     }

@@ -20,6 +20,7 @@ export * from "./pack.ts";
 export * from "./signature.ts";
 export * from "./remote.ts";
 export * from "./remote_store.ts";
+export * from "./envelope.ts";
 export * from "./session.ts";
 export * from "./legacy_guard.ts";
 export * from "./toml_util.ts";

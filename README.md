@@ -89,9 +89,11 @@ deno task repo:convert /path/to/classic-repo /path/to/new-repo
 deno task repo:pack
 # 自定义路径/版本：
 deno task repo:pack -- --repo /abs/path/repo-cngk --out /abs/path/packages --version 0.2.0
-# 密钥 + 签名（可选）：
+# 单文件 .heur（gzip + 可选签名；推荐用于分享/离线导入）：
+deno task repo:pack -- --envelope
+# 密钥 + 签名 + 单文件（可选）：
 deno task repo:pack -- --keygen
-deno task repo:pack -- --sign-key build/keys/ed25519.key
+deno task repo:pack -- --sign-key build/keys/ed25519.key --envelope
 
 # 终端里真实复习 cngk（TUI 参考前端；默认 5 个新原子）
 deno task repo:review
@@ -164,7 +166,7 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
 - 调度：`models/algorithms/`（SM-2 / NSP-0 / SM-15M / FSRS + registry）；
 - 会话：`machine/session_store.ts` + Deno/OPFS store（algodata + machine
   快照）；
-- 验证：CI（`.github/workflows/ci.yml`）+ 495 个测试。
+- 验证：CI（`.github/workflows/ci.yml`）+ 530 个测试。
 
 ## 已知边界（非核心）
 

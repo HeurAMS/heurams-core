@@ -29,6 +29,12 @@
 
 import { jsonCodec, type JsonValue } from "../core/mod.ts";
 import {
+  type ContentEnvelope,
+  decodeContentEnvelopeFile,
+  DEFAULT_MAX_UNCOMPRESSED_BYTES,
+  verifyContentEnvelopeSignature,
+} from "./envelope.ts";
+import {
   decodePackageMeta,
   PACKAGE_FILE_NAMES,
   type PackageMeta,
@@ -439,4 +445,63 @@ function assertMetaMatchesSnapshot(
 /** 统一取错误文案（cause 不一定是 Error） */
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** 远端单文件 `.heur` 加载选项 */
+export interface RemoteEnvelopeOptions {
+  /** 可注入 fetch */
+  fetch?: typeof fetch;
+  /** 单次请求超时（毫秒，正数） */
+  timeoutMs?: number;
+  /**
+   * 验签策略（三态）：
+   * - false：不验签；
+   * - 未设置：有签名就验、无签名放行；
+   * - true：必须带签名且通过。
+   */
+  verify?: boolean;
+  /** 解压后最大字节数（gzip bomb 防护） */
+  maxUncompressedBytes?: number;
+}
+
+/**
+ * 直接加载单文件 `.heur` 内容包
+ *
+ * @param url `.heur` 文件的 http(s) URL
+ * @throws {RepoError} URL/HTTP/格式/解压超限/验签失败
+ */
+export async function fetchRemoteEnvelope(
+  url: string,
+  options: RemoteEnvelopeOptions = {},
+): Promise<ContentEnvelope> {
+  let target: URL;
+  try {
+    target = new URL(url);
+  } catch (cause) {
+    throw new RepoError(`非法的远端内容包 URL: ${url}`, { cause });
+  }
+  if (target.protocol !== "http:" && target.protocol !== "https:") {
+    throw new RepoError(
+      `远端内容包 URL 必须是 http(s): ${target.href}`,
+    );
+  }
+  const fetchImpl = options.fetch ?? fetch;
+  const timeoutMs = normalizeTimeoutMs(options.timeoutMs);
+  const bytes = await requestBytes(target, fetchImpl, timeoutMs, false);
+  if (bytes === null) throw new RepoError(`内容包不存在: ${target.href}`);
+  const envelope = await decodeContentEnvelopeFile(bytes, {
+    maxUncompressedBytes: options.maxUncompressedBytes ??
+      DEFAULT_MAX_UNCOMPRESSED_BYTES,
+  });
+
+  if (options.verify !== false) {
+    if (envelope.signature === undefined) {
+      if (options.verify === true) {
+        throw new RepoError(`远端内容包缺少签名: ${target.href}`);
+      }
+    } else if (!(await verifyContentEnvelopeSignature(envelope))) {
+      throw new RepoError(`远端内容包签名校验失败: ${target.href}`);
+    }
+  }
+  return envelope;
 }

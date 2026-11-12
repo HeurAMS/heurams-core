@@ -152,6 +152,40 @@ await store.saveAlgodata(updatedAlgodata); // 用户状态单独写回
   snapshot 布局； `opfs_store.ts` 的 snapshot 布局正是对应这种分发形态；
 - Web demo 的 `--repo` 也接受内容包目录（`repo_store.ts` 自动识别）。
 
+### 单文件 `.heur`（推荐分发形态）
+
+目录包仍保留给本地开发/工具；分享/离线导入用**单文件 envelope**：
+
+```text
+HEURAMS\0 | version(1B) | gzip(canonical JSON envelope)
+```
+
+envelope 的 JSON 主体：
+
+```json
+{
+  "format": "heurams-package",
+  "formatVersion": 1,
+  "meta": { ... },       // package.json 内容
+  "snapshot": { ... },   // repo.snapshot.json；algodata 必须为空
+  "signature": { ... }   // 可选，语义同 signature.json
+}
+```
+
+```sh
+deno task repo:pack -- --envelope
+# → build/packages/<package>-<version>-<hash>.heur
+```
+
+- 没有 zip 的成员路径/中央目录/重复成员问题，也不 extract 到文件系统；
+- 解析端 `decodeContentEnvelopeFile` 通过 `DecompressionStream("gzip")`
+  流式解压、 默认 64 MiB 上限（gzip bomb 防护）；
+- 读取端可直接
+  `new DenoEnvelopeRepoStore("x.heur", { verifyPublicKey }).load()`；
+  `saveAlgodata` 写 sidecar（`x.heur.algodata.json`），内容文件保持只读；
+- 远端单文件：`fetchRemoteEnvelope(url, { verify: true })`（直接 fetch `.heur`，
+  流式解压 + 上限 + 可选验签）。
+
 ### 签名与远端加载
 
 ```sh

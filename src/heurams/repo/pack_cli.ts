@@ -29,9 +29,15 @@ import {
   type PackedContentPackage,
   packRepoSnapshot,
 } from "./pack.ts";
+import {
+  CONTENT_ENVELOPE_EXTENSION,
+  createContentEnvelope,
+} from "./envelope.ts";
+import { writeContentEnvelopeFile } from "./envelope_deno.ts";
 import { encodeAlgodataFile } from "./snapshot.ts";
 import {
   generatePackageKeyPair,
+  type PackageSignature,
   SIGNATURE_FILE_NAME,
   signPackage,
 } from "./signature.ts";
@@ -59,6 +65,8 @@ export interface PackCliArgs {
   signKey?: string;
   /** 生成密钥对并打印，不打包 */
   keygen: boolean;
+  /** 额外生成单文件 .heur envelope */
+  envelope: boolean;
   help: boolean;
 }
 
@@ -195,9 +203,10 @@ export async function main(argv: readonly string[]): Promise<number> {
       force: args.force,
       includeState: args.includeState,
     });
+    let signature: PackageSignature | undefined;
     if (args.signKey !== undefined) {
       const privateKey = (await Deno.readTextFile(args.signKey)).trim();
-      const signature = await signPackage(packed.meta.contentHash, privateKey);
+      signature = await signPackage(packed.meta.contentHash, privateKey);
       const signatureBytes = new TextEncoder().encode(
         `${JSON.stringify(signature, null, 2)}\n`,
       );
@@ -210,7 +219,25 @@ export async function main(argv: readonly string[]): Promise<number> {
         bytes: signatureBytes.byteLength,
       });
     }
-    printReport(args, packed, targetDirectory, written);
+
+    let envelopePath: string | undefined;
+    let envelopeBytes = 0;
+    if (args.envelope) {
+      const envelope = createContentEnvelope(
+        packed.meta,
+        packed.snapshot,
+        signature,
+      );
+      envelopePath = joinPath(
+        args.out,
+        `${packageDirectoryName(packed.meta)}${CONTENT_ENVELOPE_EXTENSION}`,
+      );
+      envelopeBytes = await writeContentEnvelopeFile(envelopePath, envelope);
+    }
+    printReport(args, packed, targetDirectory, written, {
+      path: envelopePath,
+      bytes: envelopeBytes,
+    });
     return 0;
   } catch (error) {
     console.error(
@@ -228,6 +255,7 @@ export function parsePackArgs(argv: readonly string[]): PackCliArgs {
     force: false,
     includeState: false,
     keygen: false,
+    envelope: false,
     help: false,
   };
 
@@ -260,6 +288,9 @@ export function parsePackArgs(argv: readonly string[]): PackCliArgs {
       case "--keygen":
         args.keygen = true;
         break;
+      case "--envelope":
+        args.envelope = true;
+        break;
       case "--help":
       case "-h":
         args.help = true;
@@ -291,6 +322,7 @@ function printReport(
   packed: PackedContentPackage,
   targetDirectory: string,
   written: readonly WrittenPackageFile[],
+  envelope: { path?: string; bytes: number },
 ): void {
   const meta = packed.meta;
   console.log(`源仓库: ${args.repo}`);
@@ -302,6 +334,10 @@ function printReport(
   console.log("文件:");
   for (const file of written) {
     console.log(`  ${file.name}  ${file.bytes} B`);
+  }
+  if (envelope.path !== undefined) {
+    console.log(`单文件内容包: ${envelope.path}`);
+    console.log(`  ${envelope.bytes} B（${CONTENT_ENVELOPE_EXTENSION}，gzip）`);
   }
   if (args.includeState) {
     console.log(
@@ -315,6 +351,13 @@ function printReport(
       JSON.stringify(targetDirectory)
     }).load()`,
   );
+  if (envelope.path !== undefined) {
+    console.log(
+      `  - 单文件: new DenoEnvelopeRepoStore(${
+        JSON.stringify(envelope.path)
+      }).load()`,
+    );
+  }
   console.log(
     "  - 浏览器: 读取 repo.snapshot.json 放进 OPFS snapshot 布局；algodata.json 作为用户状态",
   );
@@ -332,6 +375,9 @@ function usageText(): string {
   --version <ver>    内容包版本（默认 manifest.version 或 ${DEFAULT_PACKAGE_VERSION}）
   --force            目标目录已存在时覆盖
   --include-state    额外写 ${PACKAGE_FILE_NAMES.seed}（可选初始状态，不属于内容包）
+  --sign-key <文件>  用 Ed25519 私钥签名，写 signature.json
+  --keygen           生成 Ed25519 密钥对并打印（不打包）
+  --envelope         额外生成单文件 .heur envelope（gzip + 可选签名）
   -h, --help         显示帮助`;
 }
 
