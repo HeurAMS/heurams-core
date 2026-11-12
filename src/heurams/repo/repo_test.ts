@@ -12,6 +12,7 @@ import { jsonCodec, type JsonObject, type JsonValue } from "../core/mod.ts";
 import { sm2Algorithm } from "../models/algorithms/mod.ts";
 import { type Clock, createLispiteExpander } from "../models/particles/mod.ts";
 import { LearningMachine, type MachineSnapshot } from "../machine/mod.ts";
+import { MemorySessionStore } from "../machine/session_store.ts";
 import { atomsFromRepo, collectAlgodata } from "./assemble.ts";
 import {
   convertClassicRepoDir,
@@ -31,9 +32,11 @@ import {
 } from "./snapshot.ts";
 import {
   collectSessionAlgodata,
+  restoreRepoSessionState,
   resumeRepoSession,
   resumeRepoSessionFromStore,
   saveRepoSession,
+  saveRepoSessionState,
   startRepoSession,
   startRepoSessionFromStore,
 } from "./session.ts";
@@ -513,6 +516,65 @@ Deno.test({
       await saveRepoSession(store, resumed);
       const finalRepo = await store.load();
       assertEquals(finalRepo.algodata, collectSessionAlgodata(session));
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: "SessionStore: 选材 + 完整会话保存/恢复（algodata + machine 快照）",
+  ignore: !fsPermissions,
+  fn: async () => {
+    const root = await Deno.makeTempDir({ prefix: "heurams-session-store-" });
+    try {
+      const source = `${root}/classic`;
+      const destination = `${root}/v2`;
+      await writeClassicFixture(source);
+      await convertClassicRepoDir(source, destination);
+
+      const store = new DenoRepoStore(destination);
+      const deps = {
+        algorithm: sm2Algorithm,
+        clock,
+        expander: createLispiteExpander(),
+        puzzleDefaults: {
+          cloze: { min_denominator: 2 },
+          mcq: { max_riddles_num: 2 },
+        },
+      };
+      const options = {
+        ...deps,
+        random: () => 0.5,
+        selection: { scheduledNew: 1 },
+      };
+      const session = await startRepoSessionFromStore(store, options);
+      assertEquals(session.atoms.length, 1);
+      assert(!session.machine.isFinished);
+
+      const sessionStore = new MemorySessionStore();
+      await saveRepoSessionState(store, sessionStore, session);
+      const restored = await restoreRepoSessionState(
+        store,
+        sessionStore,
+        { ...deps, random: () => 0.5 },
+      );
+      assert(restored !== null);
+      assertEquals(restored.machine.snapshot(), session.machine.snapshot());
+      assertEquals(
+        restored.atoms.map((atom) => atom.ident),
+        session.atoms.map((atom) => atom.ident),
+      );
+
+      // 清空后没有会话
+      await sessionStore.clear();
+      assertEquals(
+        await restoreRepoSessionState(store, sessionStore, {
+          ...deps,
+          random: () => 0.5,
+        }),
+        null,
+      );
     } finally {
       await Deno.remove(root, { recursive: true });
     }

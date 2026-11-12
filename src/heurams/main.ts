@@ -13,6 +13,8 @@
  * @module
  */
 
+import { loadDemoConfig } from "./repo/demo_config.ts";
+import { DenoSessionStore } from "./repo/session_store_deno.ts";
 import { createRepoController } from "./web/repo_controller.ts";
 import { createShowcaseController } from "./web/showcase_controller.ts";
 import { createWebHandler, loadWebAssets } from "./web/server.ts";
@@ -30,6 +32,10 @@ interface CliOptions {
   repo: string;
   assets: string;
   limit: number | undefined;
+  all: boolean;
+  config?: string;
+  algorithm?: string;
+  sessionDir?: string;
   showcase: boolean;
   help: boolean;
 }
@@ -40,6 +46,14 @@ async function main(argv: readonly string[]): Promise<number> {
     console.log(helpText());
     return 0;
   }
+
+  const baseConfig = await loadDemoConfig(options.config);
+  const config = options.algorithm === undefined
+    ? baseConfig
+    : { ...baseConfig, algorithm: options.algorithm };
+  const sessionStore = options.sessionDir === undefined
+    ? undefined
+    : new DenoSessionStore(options.sessionDir);
 
   let assets;
   try {
@@ -57,10 +71,16 @@ async function main(argv: readonly string[]): Promise<number> {
   }
 
   const controller = options.showcase
-    ? await createShowcaseController({ repoDirectory: options.repo })
+    ? await createShowcaseController({
+      repoDirectory: options.repo,
+      config,
+    })
     : await createRepoController({
       repoDirectory: options.repo,
+      config,
       limit: options.limit,
+      all: options.all,
+      sessionStore,
     });
 
   const handler = createWebHandler({ controller, assets });
@@ -73,6 +93,12 @@ async function main(argv: readonly string[]): Promise<number> {
   console.log(`HeurAMS Web Demo: ${url}`);
   console.log(`Lite 调试前端: ${url}lite`);
   console.log(`仓库: ${options.repo}`);
+  console.log(
+    `配置: algorithm=${config.algorithm} scheduledNew=${config.scheduledNew}`,
+  );
+  if (sessionStore !== undefined) {
+    console.log(`Session 持久化: ${options.sessionDir}`);
+  }
   console.log(
     options.showcase
       ? "模式: showcase（recognition/cloze/mcq）"
@@ -89,6 +115,7 @@ function parseArgs(argv: readonly string[]): CliOptions {
     repo: DEFAULT_REPO,
     assets: DEFAULT_ASSETS,
     limit: 2,
+    all: false,
     showcase: false,
     help: false,
   };
@@ -126,6 +153,16 @@ function parseArgs(argv: readonly string[]): CliOptions {
       }
       case "--all":
         options.limit = undefined;
+        options.all = true;
+        break;
+      case "--config":
+        options.config = requireValue(argv, ++index, arg);
+        break;
+      case "--algorithm":
+        options.algorithm = requireValue(argv, ++index, arg);
+        break;
+      case "--session-dir":
+        options.sessionDir = requireValue(argv, ++index, arg);
         break;
       case "--showcase":
         options.showcase = true;
@@ -160,8 +197,11 @@ function helpText(): string {
   --port/-p <n>    端口（默认 8787）
   --host <addr>    监听地址（默认 127.0.0.1）
   --repo <dir>     v2 源仓库或分发内容包目录（默认 build/repo-cngk）
-  --limit <n>      只复习前 n 个原子（默认 2；--all 表示全部）
-  --all            复习全部原子
+  --limit <n>      覆盖本次新原子配额（默认 2；--all 表示全部）
+  --all            复习全部原子（含未到期）
+  --config <file>  LearningConfig（JSON/TOML）
+  --algorithm <n>  覆盖算法（SM-2/NSP-0/SM-15M/FSRS）
+  --session-dir <dir>  启用 SessionStore，服务器重启后恢复会话
   --showcase       展示 recognition/cloze/mcq 三种 legacy 题型
   -h, --help       显示帮助`;
 }

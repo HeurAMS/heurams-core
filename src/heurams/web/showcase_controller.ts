@@ -6,8 +6,9 @@
  * @module
  */
 
+import type { LearningConfig } from "../config/mod.ts";
 import { ADVANCE_RATING } from "../machine/mod.ts";
-import { sm2Algorithm } from "../models/algorithms/mod.ts";
+import { createDefaultAlgorithmRegistry } from "../models/algorithms/mod.ts";
 import {
   type Clock,
   createLispiteExpander,
@@ -18,6 +19,7 @@ import type { PuzzleInstance, PuzzleInteraction } from "../puzzles/ir.ts";
 import { PuzzleLibrary } from "../puzzles/library.ts";
 import { materializePuzzle } from "../puzzles/materialize.ts";
 import { atomsFromRepo } from "../repo/assemble.ts";
+import { DEFAULT_DEMO_CONFIG } from "../repo/demo_config.ts";
 import { RepoError, type RepoSnapshot } from "../repo/types.ts";
 import { openWebRepoStore } from "./repo_store.ts";
 import type {
@@ -31,11 +33,6 @@ const clock: Clock = {
   daystamp: () => Math.floor(Date.now() / 86_400_000),
 };
 
-const PUZZLE_DEFAULTS = {
-  cloze: { min_denominator: " 1" },
-  mcq: { max_riddles_num: "2" },
-};
-
 const SHOWCASE_ALIASES = [
   "Recognition",
   "FillBlank",
@@ -44,6 +41,8 @@ const SHOWCASE_ALIASES = [
 
 export interface ShowcaseOptions {
   repoDirectory: string;
+  /** 学习配置；showcase 只用它的 puzzleDefaults */
+  config?: LearningConfig;
   seed?: string;
 }
 
@@ -51,8 +50,9 @@ export interface ShowcaseOptions {
 export async function createShowcaseController(
   options: ShowcaseOptions,
 ): Promise<WebSessionController> {
+  const config = options.config ?? DEFAULT_DEMO_CONFIG;
   const repo = await (await openWebRepoStore(options.repoDirectory)).load();
-  const atom = firstAtom(repo);
+  const atom = firstAtom(repo, config);
   const library = PuzzleLibrary.fromSources(repo.puzzles);
   const instances: PuzzleInstance[] = SHOWCASE_ALIASES.map((alia) => {
     const definition = atom.puzzlesConfig[alia];
@@ -73,7 +73,7 @@ export async function createShowcaseController(
       library,
       id: `showcase:${alia}`,
       seed: options.seed ?? "web-showcase",
-      defaults: PUZZLE_DEFAULTS,
+      defaults: config.puzzleDefaults,
       atomMeta: { ident: atom.ident },
     });
   });
@@ -99,7 +99,9 @@ export async function createShowcaseController(
 
   return {
     state,
-    submit(interaction: PuzzleInteraction): WebInteractionResponse {
+    async submit(
+      interaction: PuzzleInteraction,
+    ): Promise<WebInteractionResponse> {
       const instance = instances[index];
       if (instance === undefined) {
         throw new Error("showcase 已经结束");
@@ -112,7 +114,7 @@ export async function createShowcaseController(
       index = 0;
       return Promise.resolve(state());
     },
-    debugRate(rating: Rating): WebPuzzleState {
+    async debugRate(rating: Rating): Promise<WebPuzzleState> {
       // showcase 没有 machine；调试语义简化为：及格才前进，否则留在当前题
       if (rating >= ADVANCE_RATING) {
         index = Math.min(index + 1, instances.length);
@@ -123,7 +125,7 @@ export async function createShowcaseController(
 }
 
 /** 取第一个原子（只组装一个，避免碰 950 个） */
-function firstAtom(repo: RepoSnapshot) {
+function firstAtom(repo: RepoSnapshot, config: LearningConfig) {
   const first = repo.payload[0];
   if (first === undefined) throw new RepoError("仓库没有 payload");
   const subset: RepoSnapshot = {
@@ -132,10 +134,10 @@ function firstAtom(repo: RepoSnapshot) {
     algodata: repo.algodata.filter(([ident]) => ident === first.ident),
   };
   const atoms = atomsFromRepo(subset, {
-    algorithm: sm2Algorithm,
+    algorithm: createDefaultAlgorithmRegistry().require(config.algorithm),
     clock,
     expander: createLispiteExpander(),
-    puzzleDefaults: PUZZLE_DEFAULTS,
+    puzzleDefaults: config.puzzleDefaults,
   });
   const atom = atoms[0];
   if (atom === undefined) throw new RepoError("无法组装第一个原子");

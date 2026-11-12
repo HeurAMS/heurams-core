@@ -41,12 +41,14 @@ class FakeController implements WebSessionController {
     return EMPTY_STATE;
   }
 
-  submit(interaction: PuzzleInteraction): WebInteractionResponse {
+  async submit(
+    interaction: PuzzleInteraction,
+  ): Promise<WebInteractionResponse> {
     this.submissions.push(interaction);
-    return {
+    return Promise.resolve({
       outcome: { correct: true, rating: 4, details: { answer: true } },
       state: EMPTY_STATE,
-    };
+    });
   }
 
   reset(): Promise<WebPuzzleState> {
@@ -54,9 +56,9 @@ class FakeController implements WebSessionController {
     return Promise.resolve(EMPTY_STATE);
   }
 
-  debugRate(rating: number): WebPuzzleState {
+  debugRate(rating: number): Promise<WebPuzzleState> {
     this.debugRatings.push(rating);
-    return EMPTY_STATE;
+    return Promise.resolve(EMPTY_STATE);
   }
 }
 

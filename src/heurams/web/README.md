@@ -33,6 +33,8 @@ deno task web:demo -- --showcase
 
 deno task web:demo -- --repo /path/to/repo --limit 5
 deno task web:demo -- --repo /path/to/packages/cngk-t-0.1.0-xxxxx  # 内容包目录也可
+deno task web:demo -- --config my-config.toml --algorithm NSP-0 --limit 3
+deno task web:demo -- --session-dir build/web-session  # 启用 SessionStore，重启恢复
 ```
 
 `web:demo` 会先运行 `deno task web:build`：用 `deno bundle --platform browser`

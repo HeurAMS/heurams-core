@@ -12,3 +12,5 @@ export * from "./expander.ts";
 export * from "./procession.ts";
 export * from "./router.ts";
 export * from "./machine.ts";
+export * from "./selection.ts";
+export * from "./session_store.ts";

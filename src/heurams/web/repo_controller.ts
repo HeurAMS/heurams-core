@@ -1,23 +1,32 @@
 /**
  * Web demo 的 cngk 真实会话 controller
  *
- * 复用 repo/machine/puzzles，浏览器只收到 IR。reset 会从磁盘重新加载仓库（丢弃内存进度）。
+ * 复用 repo/machine/puzzles，浏览器只收到 IR。配置里的 algorithm/selection 决定
+ * 会话算法与选材；可选 SessionStore 让 Web session 跨进程恢复。
  * @module
  */
 
+import { type LearningConfig, resolveSelectionOptions } from "../config/mod.ts";
 import { LearningMachine } from "../machine/mod.ts";
-import type { Rating } from "../models/particles/mod.ts";
-import { sm2Algorithm } from "../models/algorithms/mod.ts";
+import { selectAtoms, type SelectionOptions } from "../machine/selection.ts";
+import type { SessionStore } from "../machine/session_store.ts";
+import { createDefaultAlgorithmRegistry } from "../models/algorithms/mod.ts";
 import {
-  type Atom,
   type Clock,
   createLispiteExpander,
+  type Rating,
 } from "../models/particles/mod.ts";
 import type { PuzzleInteraction } from "../puzzles/ir.ts";
 import { PuzzleLibrary } from "../puzzles/library.ts";
 import { createSeed } from "../puzzles/rng.ts";
 import { atomsFromRepo } from "../repo/assemble.ts";
-import { type RepoSnapshot } from "../repo/types.ts";
+import { DEFAULT_DEMO_CONFIG } from "../repo/demo_config.ts";
+import {
+  type RepoSession,
+  type RepoSessionOptions,
+  restoreRepoSessionState,
+  saveRepoSessionState,
+} from "../repo/session.ts";
 import { openWebRepoStore } from "./repo_store.ts";
 import type {
   WebInteractionResponse,
@@ -31,83 +40,123 @@ const clock: Clock = {
   daystamp: () => Math.floor(Date.now() / 86_400_000),
 };
 
-/** cngk 的谜题默认值（与 repo/review_demo.ts 保持一致） */
-const PUZZLE_DEFAULTS = {
-  cloze: { min_denominator: " 1" },
-  mcq: { max_riddles_num: "2" },
-};
-
 export interface RepoControllerOptions {
   repoDirectory: string;
-  /** 只复习前 n 个原子；不传表示全部 */
+  /** 学习配置；缺省用 cngk demo 配置 */
+  config?: LearningConfig;
+  /** 覆盖本次新原子配额（映射到 config.scheduledNew） */
   limit?: number;
+  /** 全部原子（含未到期）都进入会话 */
+  all?: boolean;
   seed?: string;
-}
-
-interface RunningSession {
-  repo: RepoSnapshot;
-  atoms: Atom[];
-  machine: LearningMachine;
+  /** 可选：把 machine 快照持久化到该 store，服务器重启后可恢复 */
+  sessionStore?: SessionStore;
 }
 
 /** 创建一个可 reset 的 cngk 会话 controller */
 export async function createRepoController(
   options: RepoControllerOptions,
 ): Promise<WebSessionController> {
-  let session = await startSession(options);
+  const config = options.config ?? DEFAULT_DEMO_CONFIG;
+  const algorithm = createDefaultAlgorithmRegistry().require(config.algorithm);
+  const assembly: RepoSessionOptions = {
+    algorithm,
+    clock,
+    expander: createLispiteExpander(),
+    puzzleDefaults: config.puzzleDefaults,
+    random: Math.random,
+  };
+  const store = await openWebRepoStore(options.repoDirectory);
+  let restored: RepoSession | null = null;
+
+  if (options.sessionStore !== undefined) {
+    restored = await restoreRepoSessionState(
+      store,
+      options.sessionStore,
+      assembly,
+    );
+    if (restored !== null) {
+      console.log(`已恢复 Web session: ${restored.atoms.length} 个原子`);
+    }
+  }
+  let session: RepoSession = restored ??
+    await startFresh(store, config, options, assembly);
+  if (restored === null && options.sessionStore !== undefined) {
+    await saveRepoSessionState(store, options.sessionStore, session);
+  }
 
   return {
     state: () => stateOf(session),
-    submit(interaction: PuzzleInteraction): WebInteractionResponse {
+    async submit(
+      interaction: PuzzleInteraction,
+    ): Promise<WebInteractionResponse> {
       const outcome = session.machine.reportInteraction(interaction);
+      if (options.sessionStore !== undefined) {
+        await saveRepoSessionState(store, options.sessionStore, session);
+      }
       return { outcome, state: stateOf(session) };
     },
     async reset(): Promise<WebPuzzleState> {
-      session = await startSession(options);
+      if (options.sessionStore !== undefined) {
+        await options.sessionStore.clear();
+      }
+      session = await startFresh(store, config, options, assembly);
+      if (options.sessionStore !== undefined) {
+        await saveRepoSessionState(store, options.sessionStore, session);
+      }
       return stateOf(session);
     },
-    debugRate(rating: Rating): WebPuzzleState {
+    async debugRate(rating: Rating): Promise<WebPuzzleState> {
       // 参考经典 HeurAMS 的 quick_pass/quick_fail：绕过当前题直接上报 rating
       session.machine.report(rating);
+      if (options.sessionStore !== undefined) {
+        await saveRepoSessionState(store, options.sessionStore, session);
+      }
       return stateOf(session);
     },
   };
 }
 
-async function startSession(
+async function startFresh(
+  store: Awaited<ReturnType<typeof openWebRepoStore>>,
+  config: LearningConfig,
   options: RepoControllerOptions,
-): Promise<RunningSession> {
-  const repo = await (await openWebRepoStore(options.repoDirectory)).load();
-  const idents = options.limit === undefined
-    ? repo.payload.map((unit) => unit.ident)
-    : repo.payload.slice(0, options.limit).map((unit) => unit.ident);
-  const atoms = atomsFor(repo, idents);
-  const machine = LearningMachine.create(atoms, {
+  assembly: RepoSessionOptions,
+): Promise<RepoSession> {
+  const repo = await store.load();
+  const allAtoms = atomsFromRepo(repo, assembly);
+  const selectionOptions = selectionFor(config, options, allAtoms.length);
+  const selected = selectAtoms(allAtoms, selectionOptions).selected;
+  const machine = LearningMachine.create(selected, {
     random: Math.random,
     contentHash: repo.contentHash,
     seed: options.seed ?? createSeed(),
     puzzles: PuzzleLibrary.fromSources(repo.puzzles),
-    puzzleDefaults: PUZZLE_DEFAULTS,
+    puzzleDefaults: config.puzzleDefaults,
   });
-  return { repo, atoms, machine };
+  return { repo, atoms: selected, machine };
 }
 
-function atomsFor(repo: RepoSnapshot, idents: readonly string[]): Atom[] {
-  const wanted = new Set(idents);
-  const subset: RepoSnapshot = {
-    ...repo,
-    payload: repo.payload.filter((unit) => wanted.has(unit.ident)),
-    algodata: repo.algodata.filter(([ident]) => wanted.has(ident)),
-  };
-  return atomsFromRepo(subset, {
-    algorithm: sm2Algorithm,
-    clock,
-    expander: createLispiteExpander(),
-    puzzleDefaults: PUZZLE_DEFAULTS,
-  });
+function selectionFor(
+  config: LearningConfig,
+  options: RepoControllerOptions,
+  totalAtoms: number,
+): SelectionOptions {
+  if (options.all === true) {
+    return {
+      includeDue: true,
+      includeNew: true,
+      includeNotDue: true,
+      scheduledNew: totalAtoms,
+    };
+  }
+  const base = resolveSelectionOptions(config);
+  return options.limit === undefined
+    ? base
+    : { ...base, scheduledNew: options.limit };
 }
 
-function stateOf(session: RunningSession): WebPuzzleState {
+function stateOf(session: RepoSession): WebPuzzleState {
   const machine = session.machine;
   const instance = machine.puzzle;
   const progress = machine.progress;

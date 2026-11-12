@@ -1,25 +1,28 @@
 /**
  * cngk 真实复习 demo（TUI）
  *
- * 加载转换后的 cngk v2 仓库 → SM-2 会话 → 用 Puzzle IR 的 TUI 参考渲染器逐题复习；
- * 每次完成一个原子就把 algodata + machine 快照写回 session 目录，可中断后恢复。
+ * 加载转换后的 cngk v2 仓库 → LearningConfig 选材 → 算法注册表选算法 →
+ * Puzzle IR TUI 复习；每次完成原子把 algodata + machine 快照写回 session，可中断恢复。
  *
  * 用法（在 src/heurams 下）：
- *   deno task repo:review                 # 默认从 build/repo-cngk 复制到 build/cngk-review，复习 5 个原子
- *   deno task repo:review -- --all        # 复习全部原子
+ *   deno task repo:review                 # 默认 5 个新原子，SM-2
+ *   deno task repo:review -- --all        # 复习全部（含未到期）
  *   deno task repo:review -- --limit 10
- *   deno task repo:review -- --reset      # 丢弃 session，重新开始
- *   deno task repo:review -- --auto       # 非交互自测（自动答对并退出摘要）
- *
- * 按键：Tab 切焦点；输入；choices 用 ←/→ 或数字；0–5 自评；Enter 提交；
- *       h 展开提示/答案；r 重置；q 退出。
+ *   deno task repo:review -- --config my-config.toml
+ *   deno task repo:review -- --algorithm NSP-0
+ *   deno task repo:review -- --reset
+ *   deno task repo:review -- --auto       # 非交互自测
  * @module
  */
 
 import { jsonCodec, type JsonValue } from "../core/mod.ts";
 import type { KeyEvent } from "../lispite/line_editor.ts";
+import type { JsonObject } from "../core/mod.ts";
 import { LearningMachine, type MachineSnapshot } from "../machine/mod.ts";
-import { sm2Algorithm } from "../models/algorithms/mod.ts";
+import { type LearningConfig, resolveSelectionOptions } from "../config/mod.ts";
+import { selectAtoms, type SelectionOptions } from "../machine/selection.ts";
+import { createStoredSession } from "../machine/session_store.ts";
+import { createDefaultAlgorithmRegistry } from "../models/algorithms/mod.ts";
 import {
   type Atom,
   type Clock,
@@ -34,8 +37,16 @@ import {
   type TuiTerminal,
 } from "../puzzles/tui/mod.ts";
 import { atomsFromRepo } from "./assemble.ts";
+import { loadDemoConfig } from "./demo_config.ts";
 import { DenoRepoStore } from "./deno_store.ts";
 import { V2_FILE_NAMES } from "./paths.ts";
+import { DenoSessionStore } from "./session_store_deno.ts";
+import {
+  type RepoSession,
+  type RepoSessionOptions,
+  restoreRepoSessionState,
+  saveRepoSessionState,
+} from "./session.ts";
 import { RepoError, type RepoSnapshot } from "./types.ts";
 import { v2FilesFromSnapshot } from "./to_v2.ts";
 
@@ -53,26 +64,16 @@ const clock: Clock = {
   daystamp: () => Math.floor(Date.now() / 86_400_000),
 };
 
-/** cngk 的谜题默认值（来自经典 config 的 interface.puzzles） */
-const PUZZLE_DEFAULTS = {
-  cloze: { min_denominator: " 1" },
-  mcq: { max_riddles_num: "2" },
-};
-
 interface DemoArgs {
   repo: string;
   session: string;
-  limit: number;
+  config?: string;
+  algorithm?: string;
+  limit?: number;
   all: boolean;
   reset: boolean;
   auto: boolean;
   help: boolean;
-}
-
-interface DemoState {
-  version: 1;
-  atomIdents: string[];
-  machine: MachineSnapshot;
 }
 
 async function main(argv: readonly string[]): Promise<number> {
@@ -81,7 +82,6 @@ async function main(argv: readonly string[]): Promise<number> {
     console.log(helpText());
     return 0;
   }
-
   if (!args.auto && !Deno.stdin.isTerminal()) {
     console.error(
       "当前 stdin 不是终端；交互复习请在真实终端里运行，或加 --auto",
@@ -89,14 +89,26 @@ async function main(argv: readonly string[]): Promise<number> {
     return 2;
   }
 
+  const loadedConfig = await loadDemoConfig(args.config);
+  const config = args.algorithm === undefined
+    ? loadedConfig
+    : { ...loadedConfig, algorithm: args.algorithm };
+  validateAlgorithm(config.algorithm);
+
   await ensureSessionRepo(args.repo, args.session, args.reset);
   const store = new DenoRepoStore(args.session);
-  const repo = await store.load();
-  const allIdents = repo.payload.map((unit) => unit.ident);
-  const state = await readState(args.session);
-  const session = state === null
-    ? startNewSession(repo, allIdents, args)
-    : resumeSession(repo, allIdents, state);
+  const sessionStore = new DenoSessionStore(args.session);
+  const options = assemblyOptions(config);
+
+  await migrateLegacySession(args.session, sessionStore);
+  let session = await restoreRepoSessionState(store, sessionStore, options);
+  if (session === null) {
+    session = await startNewSession(store, sessionStore, config, args, options);
+    if (session === null) {
+      console.log("没有需要复习的原子（due=0，且新原子配额为 0 或仓库为空）。");
+      return 0;
+    }
+  }
 
   if (session.machine.isFinished) {
     console.log("这个 session 已经完成全部复习；加 --reset 开始新 session。");
@@ -109,7 +121,7 @@ async function main(argv: readonly string[]): Promise<number> {
 
   console.log(`仓库: ${args.session}`);
   console.log(
-    `本次复习: ${session.atoms.length} 个原子${
+    `算法: ${config.algorithm} · 本次复习: ${session.atoms.length} 个原子${
       args.auto ? "（自动模式）" : ""
     }`,
   );
@@ -126,16 +138,12 @@ async function main(argv: readonly string[]): Promise<number> {
 
   while (!session.machine.isFinished) {
     const puzzle = session.machine.puzzle;
-    if (puzzle === null) {
-      throw new Error("machine 未结束但没有当前谜题");
-    }
+    if (puzzle === null) throw new Error("machine 未结束但没有当前谜题");
     indexed += 1;
-    const title = titleFor(repo, session.machine, indexed);
     const interaction = args.auto ? correctInteraction(puzzle) : undefined;
-
     const result = await runPuzzleTui(puzzle, {
       terminal,
-      title,
+      title: titleFor(session.repo, session.machine, indexed),
       autoInteraction: interaction,
     });
     if (result.aborted) {
@@ -149,13 +157,12 @@ async function main(argv: readonly string[]): Promise<number> {
 
     const currentAtom = session.machine.atom?.ident ?? null;
     if (currentAtom !== lastAtom || session.machine.isFinished) {
-      await persist(store, args.session, repo, session);
+      await saveRepoSessionState(store, sessionStore, session);
       lastAtom = currentAtom;
     }
   }
 
-  await persist(store, args.session, repo, session);
-
+  await saveRepoSessionState(store, sessionStore, session);
   if (aborted) {
     console.log("\n已中断，进度已保存。下次运行继续。");
     return 0;
@@ -165,146 +172,108 @@ async function main(argv: readonly string[]): Promise<number> {
 }
 
 // ============================================================================
-// session
+// 配置 / 选材 / session
 // ============================================================================
 
-interface DemoSession {
-  readonly machine: LearningMachine;
-  readonly atoms: Atom[];
+function validateAlgorithm(name: string): void {
+  createDefaultAlgorithmRegistry().require(name);
 }
 
-interface AssemblyOptions {
-  algorithm: typeof sm2Algorithm;
-  clock: Clock;
-  expander: ReturnType<typeof createLispiteExpander>;
-  puzzleDefaults: typeof PUZZLE_DEFAULTS;
-}
-
-function assemblyOptions(): AssemblyOptions {
+function assemblyOptions(config: LearningConfig): RepoSessionOptions {
   return {
-    algorithm: sm2Algorithm,
+    algorithm: createDefaultAlgorithmRegistry().require(config.algorithm),
     clock,
     expander: createLispiteExpander(),
-    puzzleDefaults: PUZZLE_DEFAULTS,
+    puzzleDefaults: config.puzzleDefaults as JsonObject,
+    random: Math.random,
   };
 }
 
-/**
- * 只组装本次参与复习的 atom
- *
- * 避免把整份 cngk（950 atom）都构造一遍，也避免给未参与的 algodata 写入 SM-2 默认值。
- * 过滤后的 payload/algodata 条目仍与原 repo 快照共享引用，保存时直接整表回写即可。
- */
-function atomsFor(
-  repo: RepoSnapshot,
-  idents: readonly string[],
-): Atom[] {
-  const wanted = new Set(idents);
-  const subset: RepoSnapshot = {
-    ...repo,
-    payload: repo.payload.filter((unit) => wanted.has(unit.ident)),
-    algodata: repo.algodata.filter(([ident]) => wanted.has(ident)),
-  };
-  return atomsFromRepo(subset, assemblyOptions());
-}
-
-function startNewSession(
-  repo: RepoSnapshot,
-  allIdents: readonly string[],
+function selectionFor(
+  config: LearningConfig,
   args: DemoArgs,
-): DemoSession {
-  const idents = args.all ? allIdents : allIdents.slice(0, args.limit);
-  const atoms = atomsFor(repo, idents);
-  const machine = LearningMachine.create(atoms, {
+  totalAtoms: number,
+): SelectionOptions {
+  if (args.all) {
+    return {
+      includeDue: true,
+      includeNew: true,
+      includeNotDue: true,
+      scheduledNew: totalAtoms,
+    };
+  }
+  const base = resolveSelectionOptions(config);
+  return args.limit === undefined
+    ? base
+    : { ...base, scheduledNew: args.limit };
+}
+
+async function startNewSession(
+  store: DenoRepoStore,
+  sessionStore: DenoSessionStore,
+  config: LearningConfig,
+  args: DemoArgs,
+  options: RepoSessionOptions,
+): Promise<RepoSession | null> {
+  const repo = await store.load();
+  const allAtoms = atomsFromRepo(repo, options);
+  const selection = selectAtoms(
+    allAtoms,
+    selectionFor(config, args, allAtoms.length),
+  );
+  console.log(
+    `选材: due=${selection.due.length} fresh=${selection.fresh.length} notDue=${selection.notDue.length} → selected=${selection.selected.length}`,
+  );
+  if (selection.selected.length === 0) return null;
+
+  const machine = LearningMachine.create(selection.selected, {
     random: Math.random,
     contentHash: repo.contentHash,
     seed: createSeed(),
     puzzles: PuzzleLibrary.fromSources(repo.puzzles),
-    puzzleDefaults: PUZZLE_DEFAULTS,
+    puzzleDefaults: config.puzzleDefaults,
   });
-  return { machine, atoms };
+  const session: RepoSession = { repo, atoms: selection.selected, machine };
+  await saveRepoSessionState(store, sessionStore, session);
+  return session;
 }
 
-function resumeSession(
-  repo: RepoSnapshot,
-  allIdents: readonly string[],
-  state: DemoState,
-): DemoSession {
-  const recorded = state.machine.repoContentHash;
-  if (recorded !== null && recorded !== repo.contentHash) {
-    throw new RepoError(
-      "session 的仓库内容指纹与当前仓库不一致（仓库被重新转换过？）；用 --reset 重新开始",
-    );
-  }
-  const known = new Set(allIdents);
-  if (state.atomIdents.some((ident) => !known.has(ident))) {
-    throw new RepoError(
-      "session 里记录的原子在当前仓库中缺失；用 --reset 重新开始",
-    );
-  }
-  const atoms = atomsFor(repo, state.atomIdents);
-  const machine = LearningMachine.fromSnapshot(
-    state.machine,
-    new Map(atoms.map((atom) => [atom.ident, atom])),
-    {
-      random: Math.random,
-      puzzles: PuzzleLibrary.fromSources(repo.puzzles),
-      puzzleDefaults: PUZZLE_DEFAULTS,
-    },
-  );
-  return { machine, atoms };
-}
-
-async function persist(
-  store: DenoRepoStore,
+/** 兼容早期 review_demo 的 `{version, atomIdents, machine}` session 文件 */
+async function migrateLegacySession(
   sessionDirectory: string,
-  repo: RepoSnapshot,
-  session: DemoSession,
+  sessionStore: DenoSessionStore,
 ): Promise<void> {
-  // 选中原子的 algodata 与 repo 快照共享引用，直接整表回写（保留未参与 atom 的状态）
-  await store.saveAlgodata(repo.algodata);
-
-  const state: DemoState = {
-    version: 1,
-    atomIdents: session.atoms.map((atom) => atom.ident),
-    machine: session.machine.snapshot(),
-  };
-  await writeAtomic(
-    `${sessionDirectory}/session.json`,
-    jsonCodec.encode(state as unknown as JsonValue),
-  );
-}
-
-async function readState(sessionDirectory: string): Promise<DemoState | null> {
+  const path = `${sessionDirectory}/session.json`;
   let bytes: Uint8Array;
   try {
-    bytes = await Deno.readFile(`${sessionDirectory}/session.json`);
-  } catch (error) {
-    if (error instanceof Deno.errors.NotFound) return null;
-    throw error;
+    bytes = await Deno.readFile(path);
+  } catch {
+    return;
   }
-  const value = jsonCodec.decode(bytes);
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new RepoError("session.json 格式非法");
+  let value: JsonValue;
+  try {
+    value = jsonCodec.decode(bytes);
+  } catch {
+    return;
   }
+  if (
+    typeof value !== "object" || value === null || Array.isArray(value)
+  ) return;
   const record = value as Record<string, unknown>;
-  if (record["version"] !== 1) {
-    throw new RepoError("session.json 版本不支持");
-  }
+  if (record["formatVersion"] === 1) return; // 新格式
+  if (record["version"] !== 1) return;
   const atomIdents = record["atomIdents"];
   const machine = record["machine"];
   if (
     !Array.isArray(atomIdents) ||
     !atomIdents.every((ident) => typeof ident === "string") ||
     typeof machine !== "object" || machine === null
-  ) {
-    throw new RepoError("session.json 字段非法");
-  }
-  return {
-    version: 1,
-    atomIdents: atomIdents as string[],
-    machine: machine as MachineSnapshot,
-  };
+  ) return;
+
+  await sessionStore.save(
+    createStoredSession(machine as unknown as MachineSnapshot, atomIdents),
+  );
+  console.log("已迁移旧版 review session 文件到 SessionStore 格式。");
 }
 
 // ============================================================================
@@ -361,9 +330,7 @@ async function ensureSessionRepo(
 // ============================================================================
 
 function correctInteraction(instance: PuzzleInstance): PuzzleInteraction {
-  if (instance.grading.mode === "self") {
-    return { mode: "self", rating: 5 };
-  }
+  if (instance.grading.mode === "self") return { mode: "self", rating: 5 };
   const values: Record<string, string | string[]> = {};
   for (const [slot, answer] of Object.entries(instance.grading.expected)) {
     values[slot] = Array.isArray(answer) ? [...answer] : answer;
@@ -380,8 +347,7 @@ function titleFor(
     ? repo.manifest["package"]
     : "repo";
   const atom = machine.atom?.ident ?? "?";
-  const progress = machine.progress;
-  const phase = progress.processionName ?? machine.state;
+  const phase = machine.progress.processionName ?? machine.state;
   return `${packageName} · ${atom} · ${phase} · 第 ${index} 题`;
 }
 
@@ -390,21 +356,14 @@ function printSummary(stats: { puzzles: number; ratings: number[] }): void {
     ? 0
     : stats.ratings.reduce((sum, rating) => sum + rating, 0) /
       stats.ratings.length;
-  console.log(
-    `\n完成 ${stats.puzzles} 道题，平均评分 ${average.toFixed(2)}。`,
-  );
-  console.log("algodata 与 session 快照已保存。");
+  console.log(`\n完成 ${stats.puzzles} 道题，平均评分 ${average.toFixed(2)}。`);
+  console.log("algodata 与 session 快照已保存（SessionStore）。");
 }
 
-/** 自动模式用：不读键盘、不打印 TUI（避免污染摘要） */
 class SilentTerminal implements TuiTerminal {
   readonly width = 80;
   readonly interactive = false;
-
-  write(_text: string): void {
-    // auto 模式不输出屏幕
-  }
-
+  write(_text: string): void {}
   readKey(): Promise<KeyEvent | null> {
     return Promise.resolve(null);
   }
@@ -418,7 +377,6 @@ function parseArgs(argv: readonly string[]): DemoArgs {
   const args: DemoArgs = {
     repo: DEFAULT_REPO,
     session: DEFAULT_SESSION,
-    limit: 5,
     all: false,
     reset: false,
     auto: false,
@@ -428,7 +386,6 @@ function parseArgs(argv: readonly string[]): DemoArgs {
     const arg = argv[index];
     switch (arg) {
       case "--":
-        // deno task 会把 `--` 原样传进来；忽略它
         break;
       case "--repo":
         args.repo = requireValue(argv, ++index, arg);
@@ -436,12 +393,20 @@ function parseArgs(argv: readonly string[]): DemoArgs {
       case "--session":
         args.session = requireValue(argv, ++index, arg);
         break;
-      case "--limit":
-        args.limit = Number(requireValue(argv, ++index, arg));
-        if (!Number.isInteger(args.limit) || args.limit < 1) {
-          throw new RepoError("--limit 必须是正整数");
-        }
+      case "--config":
+        args.config = requireValue(argv, ++index, arg);
         break;
+      case "--algorithm":
+        args.algorithm = requireValue(argv, ++index, arg);
+        break;
+      case "--limit": {
+        const value = Number(requireValue(argv, ++index, arg));
+        if (!Number.isInteger(value) || value < 0) {
+          throw new RepoError("--limit 必须是非负整数");
+        }
+        args.limit = value;
+        break;
+      }
       case "--all":
         args.all = true;
         break;
@@ -478,13 +443,15 @@ function helpText(): string {
 用法: deno task repo:review [选项]
 
 选项:
-  --repo <dir>      转换后的 v2 仓库（默认 ${DEFAULT_REPO}）
-  --session <dir>   可写 session 目录（默认 ${DEFAULT_SESSION}）
-  --limit <n>       本次复习前 n 个原子（默认 5）
-  --all             复习全部原子
-  --reset           丢弃已有 session
-  --auto            非交互自动答对（用于 smoke test）
-  -h, --help        显示帮助
+  --repo <dir>        转换后的 v2 仓库（默认 ${DEFAULT_REPO}）
+  --session <dir>     可写 session 目录（默认 ${DEFAULT_SESSION}）
+  --config <file>     LearningConfig（JSON/TOML，可选）
+  --algorithm <name>  覆盖算法（SM-2/NSP-0/SM-15M/FSRS）
+  --limit <n>         覆盖本次新原子配额（0 = 不选新原子）
+  --all               复习全部原子（含未到期）
+  --reset             丢弃已有 session
+  --auto              非交互自动答对（用于 smoke test）
+  -h, --help          显示帮助
 
 按键: Tab 切焦点 · Enter 提交 · h 提示 · r 重置 · Ctrl-C 退出
       （文本输入聚焦时 q/r/h 是普通字符，避免默写题无法输入）`;
@@ -510,12 +477,6 @@ async function removeIfExists(path: string): Promise<void> {
   } catch (error) {
     if (!(error instanceof Deno.errors.NotFound)) throw error;
   }
-}
-
-async function writeAtomic(path: string, data: Uint8Array): Promise<void> {
-  const temp = `${path}.tmp-${crypto.randomUUID()}`;
-  await Deno.writeFile(temp, data);
-  await Deno.rename(temp, path);
 }
 
 if (import.meta.main) {

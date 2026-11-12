@@ -14,7 +14,8 @@
     "jsr:@std/regexp@^1.0.2": "1.0.2",
     "jsr:@std/text@^1.1.0": "1.1.0",
     "jsr:@std/toml@^1.0.11": "1.0.11",
-    "jsr:@std/uuid@^1.1.2": "1.1.2"
+    "jsr:@std/uuid@^1.1.2": "1.1.2",
+    "npm:ts-fsrs@4": "4.7.1"
   },
   "jsr": {
     "@std/assert@1.0.19": {
@@ -75,6 +76,12 @@
         "jsr:@std/bytes",
         "jsr:@std/crypto"
       ]
+    }
+  },
+  "npm": {
+    "ts-fsrs@4.7.1": {
+      "integrity": "sha512-uYqKbSCNWLRPT0PfqFFy2rn0YuYz2fKmtgpgHOBd5/DP14oj6diG7P271AwJ8iGrKnmIspzXCF+nTKxict+Lcg==",
+      "tarball": "https://registry.npmmirror.com/ts-fsrs/-/ts-fsrs-4.7.1.tgz"
     }
   },
   "workspace": {

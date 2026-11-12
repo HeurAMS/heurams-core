@@ -54,7 +54,7 @@ export function createWebHandler(
             400,
           );
         }
-        return json(controller.submit(body as never));
+        return json(await controller.submit(body as never));
       }
 
       if (url.pathname === WEB_API.reset) {
@@ -78,7 +78,7 @@ export function createWebHandler(
             501,
           );
         }
-        const state = controller.debugRate(rating);
+        const state = await controller.debugRate(rating);
         const response: WebDebugRateResponse = { rating, state };
         return json(response);
       }

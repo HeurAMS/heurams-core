@@ -1,18 +1,21 @@
 # HeurAMS Core
 
-HeurAMS 的新一代核心实现（v3）。目标是把"学习内容 + 策略 + 学习状态"拆成可组合、可序列化、
-可注入的纯内核，让同一套领域逻辑跑在 Deno、现代浏览器（OPFS/Web API）乃至未来 RPC 前端上。
+HeurAMS 的新一代核心实现（v3）。目标是把"学习内容 + 策略 +
+学习状态"拆成可组合、可序列化、 可注入的纯内核，让同一套领域逻辑跑在
+Deno、现代浏览器（OPFS/Web API）乃至未来 RPC 前端上。
 
 > 旧实现见同级的 `HeurAMS-OLD/`；当前仓库只包含新核心。
 
 ## 设计原则
 
-- **内核与宿主解耦**：内核只依赖纯数据/端口；TOML、OPFS、HTTP、TUI、Web DOM 都是适配器。
-- **数据是纯 `JsonValue`**：仓库快照、algodata、会话快照都能直接进 `core/json_codec`。
+- **内核与宿主解耦**：内核只依赖纯数据/端口；TOML、OPFS、HTTP、TUI、Web DOM
+  都是适配器。
+- **数据是纯 `JsonValue`**：仓库快照、algodata、会话快照都能直接进
+  `core/json_codec`。
 - **内容/策略只读，`algodata` 是唯一可变状态**：会话结束（或中途）统一回写。
 - **算法/时钟/模板引擎/随机源全部注入**：测试可固定，前端可替换。
-- **Lisp 只由 core 解析**：谜题定义用 Lisp 写，但我们在宿主侧物化成版本化 Puzzle IR；
-  UI 只解析 IR，不执行 Lisp、不读 payload。
+- **Lisp 只由 core 解析**：谜题定义用 Lisp 写，但我们在宿主侧物化成版本化 Puzzle
+  IR； UI 只解析 IR，不执行 Lisp、不读 payload。
 - **可恢复**：machine 快照冻结当前题面 + seed；repo `contentHash` 校验仓库身份。
 
 ## 目录
@@ -23,10 +26,12 @@ src/heurams/
   lispite/              Lisp 解释器 + budget + REPL/行编辑
   models/
     particles/          Nucleon/Electron/Atom、内容展开、Lispite expander
-    algorithms/         SM-2 算法
-  machine/              Router → Procession → Expander → LearningMachine（快照/恢复）
+    algorithms/         SM-2 / NSP-0 / SM-15M / FSRS + 可注入 registry
+  config/               LearningConfig 契约、严格校验、JSON/TOML 加载
+  machine/              Router → Procession → Expander → LearningMachine（快照/恢复）、
+                        选材 selection、SessionStore 持久化契约
   repo/                 Repo v2 格式、classic 转换、contentHash、Deno/OPFS store、
-                        session、分发打包（pack/snapshot_store）
+                        session（完整会话持久化/恢复）、分发打包（pack/snapshot_store）
   puzzles/              Puzzle IR v1、Lisp 谜题 DSL、legacy 适配、物化、判分
     tui/                IR 的 TUI 参考渲染器 + 交互控制器
   web/                  Web IR 渲染器（浏览器 app）、HTTP 协议、demo 服务端
@@ -45,7 +50,12 @@ classic TOML/JSON repo
 repo v2（manifest/typedef/schedule/payload + puzzles/*.lisp + algodata）
       │ RepoStore.load / contentHash / repo:pack
       ▼
-RepoSnapshot ──atomsFromRepo──▶ Atom（particles）──▶ LearningMachine
+RepoSnapshot ──atomsFromRepo──▶ Atom（particles）
+      │                              │
+      │ LearningConfig               │ selectAtoms（due / fresh / notDue）
+      └──────────────┬───────────────┘
+                     ▼
+               LearningMachine（algorithm 由 registry 按名字注入）
                                                       │
                                                       ▼
                                           PuzzleInstance（IR v1，纯 JSON）
@@ -80,48 +90,87 @@ deno task repo:pack
 # 自定义路径/版本：
 deno task repo:pack -- --repo /abs/path/repo-cngk --out /abs/path/packages --version 0.2.0
 
-# 终端里真实复习 cngk（TUI 参考前端；默认 5 个原子）
+# 终端里真实复习 cngk（TUI 参考前端；默认 5 个新原子）
 deno task repo:review
 deno task repo:review -- --all
+deno task repo:review -- --algorithm NSP-0 --all
+deno task repo:review -- --config my-config.toml
 deno task repo:review -- --auto     # smoke test
 
 # 浏览器 Web demo（先构建前端，再启动 HTTP 服务）
 deno task web:demo                  # http://127.0.0.1:8787/（完整前端）
                                     # 精简调试前端: http://127.0.0.1:8787/lite
 deno task web:demo -- --showcase    # recognition/cloze/mcq 三型 showcase
+deno task web:demo -- --config my-config.toml --session-dir build/web-session
+                                    # 配置算法/选材，并让 Web 会话可跨进程恢复
 ```
 
-前置条件：需要一个转换好的 v2 仓库。仓库里的 `build/repo-cngk` 是 cngk 的本地转换产物
-（已 gitignore，可用 `repo:convert` 重新生成）。
+前置条件：需要一个转换好的 v2 仓库。仓库里的 `build/repo-cngk` 是 cngk
+的本地转换产物 （已 gitignore，可用 `repo:convert` 重新生成）。
 
 ## 当前能力
 
 - ✅ `core/json_codec`：顺序、特殊数字（Infinity/NaN）、`__proto__` 安全；
 - ✅ Lispite：完整解释器 + budget + REPL/行编辑；
-- ✅ particles：两阶段内容展开、Electron/Algorithm 端口、Atom、legacy/`lisp:` 模板；
-- ✅ SM-2（忠实经典实现）；
-- ✅ machine：三层调度、评分/重排、幂等收尾、可序列化快照（含当前 PuzzleInstance + seed）；
-- ✅ repo v2：classic 转换、保序、contentHash、宽容 algodata、Deno/OPFS store、session；
-- ✅ repo 分发：content package（剥离 algodata）+ `DenoSnapshotRepoStore`（打包/加载/状态分离）；
+- ✅ particles：两阶段内容展开、Electron/Algorithm 端口、Atom、legacy/`lisp:`
+  模板；
+- ✅ 算法：SM-2 / NSP-0 / SM-15M / FSRS（FSRS 基于 `ts-fsrs`，差异见模块文档）+
+  算法 registry；
+- ✅ machine：三层调度、评分/重排、幂等收尾、可序列化快照（含当前
+  PuzzleInstance + seed）；
+- ✅ 选材：`selectAtoms` 按 activated/due/new 分类，经典 `scheduled_num`
+  限新原子，确定性顺序；
+- ✅
+  配置：`LearningConfig`（algorithm/scheduledNew/selection/puzzleDefaults），严格校验 +
+  JSON/TOML 加载；
+- ✅ 会话持久化：`SessionStore` 契约 + 内存/Deno fs/OPFS 实现，algodata +
+  machine 快照可恢复；
+- ✅ repo v2：classic 转换、保序、contentHash、宽容 algodata、Deno/OPFS
+  store、session；
+- ✅ repo 分发：content package（剥离 algodata）+
+  `DenoSnapshotRepoStore`（打包/加载/状态分离）；
 - ✅ puzzles：IR v1、Lisp DSL、legacy `__origin__` 三型适配、权威判分、物化；
 - ✅ TUI 参考渲染器 + cngk 真实复习 demo；
 - ✅ Web IR 渲染器 + server demo（真实 cngk 会话或三型 showcase）；
-- ✅ 浏览器/Deno 都能只靠 IR 渲染，不执行 Lisp。
+- ✅ 浏览器/Deno 都能只靠 IR 渲染，不执行 Lisp；
+- ✅ GitHub Actions CI（check/lint/fmt/test）。
 
 ## 仓库与状态
 
-- **内容包**（只读）：`repo.snapshot.json` + `package.json`（`formatVersion`、`package`、
-  `version`、`contentHash`）。`contentHash` 覆盖 manifest/typedef/schedule/payload/puzzles，
-  **不含 algodata**。
-- **用户状态**（每用户）：`algodata.json`（学习进度）+ machine 会话快照（中断恢复）。
-  内容包默认不包含 algodata；需要迁移种子时用 `repo:pack --include-state` 单独生成。
-- **浏览器**：`OpfsRepoStore` 的 snapshot 布局直接读取内容包；`writeOpfsSnapshot` 导入。
-- **Deno**：`DenoRepoStore`（v2 源目录）或 `DenoSnapshotRepoStore`（只读内容包 + 可写 algodata）。
+- **内容包**（只读）：`repo.snapshot.json` +
+  `package.json`（`formatVersion`、`package`、
+  `version`、`contentHash`）。`contentHash` 覆盖
+  manifest/typedef/schedule/payload/puzzles， **不含 algodata**。
+- **用户状态**（每用户）：`algodata.json`（学习进度）+ machine
+  会话快照（中断恢复）。 内容包默认不包含 algodata；需要迁移种子时用
+  `repo:pack --include-state` 单独生成。
+- **浏览器**：`OpfsRepoStore` 的 snapshot
+  布局直接读取内容包；`writeOpfsSnapshot` 导入； `OpfsSessionStore` 持久化
+  machine 快照。
+- **Deno**：`DenoRepoStore`（v2 源目录）或 `DenoSnapshotRepoStore`（只读内容包 +
+  可写 algodata）；`DenoSessionStore` 持久化会话（`session.json`，json_codec +
+  原子 rename）。
 
-## 已知边界 / TODO
+## 核心完备性
+
+当前核心已经形成"内容 → 配置 → 选材 → 算法 → machine → 题型 → 判分 →
+状态持久化"的完整闭环：
+
+- 选材：`machine/selection.ts`（due / fresh / notDue + `scheduled_num`）；
+- 配置：`config/`（`LearningConfig` + JSON/TOML 加载 + 严格校验）；
+- 调度：`models/algorithms/`（SM-2 / NSP-0 / SM-15M / FSRS + registry）；
+- 会话：`machine/session_store.ts` + Deno/OPFS store（algodata + machine
+  快照）；
+- 验证：CI（`.github/workflows/ci.yml`）+ 449 个测试。
+
+## 已知边界（非核心）
 
 - 仓库分发还没有签名/远程更新/增量下载；`repo:pack` 目前是本地目录产物。
-- Web/移动端只有参考实现（TUI + Web），还没有正式产品级前端；IR 版本升级策略待定。
-- cngk 仍走 legacy `__origin__` 适配；可以逐步迁移到 `puzzles/*.lisp`。
+- Web/移动端只有参考实现（TUI + Web），还没有正式产品级前端；IR
+  版本升级策略待定。
+- cngk 仍走 legacy `__origin__` 适配；可以逐步迁移到
+  `puzzles/*.lisp`，尚未做跨前端 conformance 套件。
+- FSRS 使用 `npm:ts-fsrs@4` 默认参数，和经典 `py-fsrs` 的短期间隔/`fsrs_step`
+  语义有差异； SM-15M 的跨卡共享统计改为单卡 algodata 序列化；NSP-0 按旧 TS
+  约定维护 `real_rept`。
 - `infra/` 是早期工具，独立于学习主线；`arm/` 已移除。
-- 学习算法目前只有 SM-2；NSP-0/SM-15M/FSRS 尚未移植。

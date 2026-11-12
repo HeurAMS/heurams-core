@@ -12,6 +12,12 @@
  */
 
 import { LearningMachine, type MachineSnapshot } from "../machine/mod.ts";
+import { selectAtoms, type SelectionOptions } from "../machine/selection.ts";
+import {
+  createStoredSession,
+  type SessionStore,
+  type StoredSession,
+} from "../machine/session_store.ts";
 import type { Atom } from "../models/particles/mod.ts";
 import { PuzzleLibrary } from "../puzzles/library.ts";
 import {
@@ -31,6 +37,11 @@ export interface RepoSessionOptions extends RepoAssemblyOptions {
   random?: () => number;
   /** 会话随机种子；缺省自动生成，快照里保存 */
   seed?: string;
+  /**
+   * 本次会话选择哪些原子（到期/新卡/limit）；缺省全部。
+   * Web/TUI demo 会用 LearningConfig 的 selection 传入。
+   */
+  selection?: SelectionOptions;
 }
 
 /** 一个仓库学习会话 */
@@ -48,7 +59,10 @@ export function startRepoSession(
   repo: RepoSnapshot,
   options: RepoSessionOptions,
 ): RepoSession {
-  const atoms = atomsFromRepo(repo, options);
+  const allAtoms = atomsFromRepo(repo, options);
+  const atoms = options.selection === undefined
+    ? allAtoms
+    : selectAtoms(allAtoms, options.selection).selected;
   const machine = LearningMachine.create(atoms, {
     random: options.random,
     contentHash: repo.contentHash,
@@ -113,7 +127,72 @@ export async function saveRepoSession(
   store: RepoStore,
   session: RepoSession,
 ): Promise<void> {
-  await store.saveAlgodata(collectSessionAlgodata(session));
+  // 回写整张 algodata：选中 atom 的对象与 repo snapshot 共享引用，未参与 atom 保留原状态
+  await store.saveAlgodata(session.repo.algodata);
+}
+
+/** 把 RepoSession 变成可持久化的 StoredSession */
+export function storedSessionFrom(session: RepoSession): StoredSession {
+  return createStoredSession(
+    session.machine.snapshot(),
+    session.atoms.map((atom) => atom.ident),
+  );
+}
+
+/**
+ * 保存“完整会话”：algodata + machine 快照
+ *
+ * 注意：仓库状态（algodata）与机器快照是两个文件，无法跨文件原子提交；
+ * 先写 algodata 再写 session 是折中（崩溃窗口下可能留下“旧会话+新状态”）。
+ */
+export async function saveRepoSessionState(
+  store: RepoStore,
+  sessionStore: SessionStore,
+  session: RepoSession,
+): Promise<void> {
+  await store.saveAlgodata(session.repo.algodata);
+  await sessionStore.save(storedSessionFrom(session));
+}
+
+/**
+ * 从 RepoStore + SessionStore 恢复完整会话
+ *
+ * @returns 没有保存过会话时返回 null
+ * @throws RepoError 内容指纹不一致、会话里的原子缺失
+ */
+export async function restoreRepoSessionState(
+  store: RepoStore,
+  sessionStore: SessionStore,
+  options: RepoSessionOptions,
+): Promise<RepoSession | null> {
+  const stored = await sessionStore.load();
+  if (stored === null) return null;
+
+  const repo = await store.load();
+  assertRepoIdentity(stored.machine, repo);
+
+  const allAtoms = atomsFromRepo(repo, options);
+  const byIdent = new Map(allAtoms.map((atom) => [atom.ident, atom]));
+  const atoms = stored.atomIdents.map((ident) => {
+    const atom = byIdent.get(ident);
+    if (atom === undefined) {
+      throw new RepoError(
+        `session 引用的原子在当前仓库中不存在: ${ident}（用 --reset 或清除会话）`,
+      );
+    }
+    return atom;
+  });
+
+  const machine = LearningMachine.fromSnapshot(
+    stored.machine,
+    new Map(atoms.map((atom) => [atom.ident, atom])),
+    {
+      random: options.random,
+      puzzles: PuzzleLibrary.fromSources(repo.puzzles),
+      puzzleDefaults: options.puzzleDefaults,
+    },
+  );
+  return { repo, atoms, machine };
 }
 
 /** 从 store 加载仓库并开始会话 */

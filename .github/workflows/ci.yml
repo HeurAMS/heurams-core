@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Type check
+        run: cd src/heurams && deno task check
+      - name: Lint
+        run: cd src/heurams && deno task lint
+      - name: Format check
+        run: cd src/heurams && deno task fmt:check
+      - name: Test
+        run: cd src/heurams && deno task test
