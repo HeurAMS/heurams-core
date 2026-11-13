@@ -80,6 +80,9 @@ import { assertRepoSnapshot } from "../repo/snapshot.ts";
 /** 桥协议版本；协议有破坏性变更时 +1 */
 const BRIDGE_PROTOCOL_VERSION = 1;
 
+/** 内核展示版本；与协议版本分开。 */
+const CORE_VERSION = "0.1.0";
+
 const clock: Clock = {
   timestamp: () => Date.now() / 1000,
   daystamp: () => Math.floor(Date.now() / 86_400_000),
@@ -754,6 +757,7 @@ function resetInternal(handle: string): string {
 /** 挂到 globalThis 的同步桥 API */
 const bridge = {
   protocolVersion: BRIDGE_PROTOCOL_VERSION,
+  version: CORE_VERSION,
   core: "heurams-core",
   plan(
     repoJson: string,

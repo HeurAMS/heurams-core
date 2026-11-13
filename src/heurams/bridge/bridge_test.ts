@@ -22,6 +22,7 @@ import {
 
 interface Bridge {
   protocolVersion: number;
+  version: string;
   plan(
     repoJson: string,
     configJson?: string | null,
@@ -53,6 +54,10 @@ interface Bridge {
 
 const bridge = (globalThis as unknown as { HeurAMS: Bridge }).HeurAMS;
 const decoder = new TextDecoder();
+
+Deno.test("bridge: 暴露内核展示版本", () => {
+  assertEquals(bridge.version, "0.1.0");
+});
 
 function sampleRepoJson(): string {
   const snapshot = sealRepoSnapshot({
