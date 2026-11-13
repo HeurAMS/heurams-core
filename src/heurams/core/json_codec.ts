@@ -70,15 +70,34 @@ export const jsonCodec: Codec = {
     return textEncoder.encode(JSON.stringify(toWire(value)));
   },
   decode(bytes: Uint8Array): JsonValue {
-    let parsed: unknown;
+    let text: string;
     try {
-      parsed = JSON.parse(textDecoder.decode(bytes));
+      text = textDecoder.decode(bytes);
     } catch (cause) {
       throw new CodecError("不是有效的 JSON 字节流", { cause });
     }
-    return fromWire(parsed);
+    return decodeText(text);
   },
 };
+
+/**
+ * 从 JSON 文本解码。
+ *
+ * 绝大多数内容包/配置不含特殊数字或转义标签，直接返回 `JSON.parse` 的结果，
+ * 避免在 QuickJS 里对 950 条内容做一次完整树遍历。
+ */
+export function decodeText(text: string): JsonValue {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (cause) {
+    throw new CodecError("不是有效的 JSON 文本", { cause });
+  }
+  if (!text.includes('"$num"') && !text.includes('"$obj"')) {
+    return parsed as JsonValue;
+  }
+  return fromWire(parsed);
+}
 
 // ============================================================================
 // 编码：JsonValue -> JSON 可序列化的 wire 形状

@@ -24,6 +24,7 @@
 
 import "./polyfills.ts";
 import {
+  decodeText,
   isJsonObject,
   jsonCodec,
   type JsonObject,
@@ -36,7 +37,11 @@ import {
   resolveSelectionOptions,
 } from "../config/mod.ts";
 import { LearningMachine } from "../machine/mod.ts";
-import { selectAtoms, type SelectionOptions } from "../machine/selection.ts";
+import {
+  type SelectableAtom,
+  selectAtoms,
+  type SelectionOptions,
+} from "../machine/selection.ts";
 import {
   assertStoredSession,
   createStoredSession,
@@ -59,7 +64,15 @@ import {
 } from "../lispite/index.ts";
 import { createSeed } from "../puzzles/rng.ts";
 import { atomsFromRepo } from "../repo/assemble.ts";
-import { decodeRepoSnapshot, encodeRepoSnapshot } from "../repo/snapshot.ts";
+import {
+  type AtomSummary,
+  materializeAtoms,
+  summarizeRepo,
+} from "../efficiency/mod.ts";
+import {
+  decodeRepoSnapshotText,
+  encodeRepoSnapshot,
+} from "../repo/snapshot.ts";
 import { assertRepoIdentity } from "../repo/session.ts";
 import { type AlgodataEntry, type RepoSnapshot } from "../repo/types.ts";
 import { assertRepoSnapshot } from "../repo/snapshot.ts";
@@ -81,7 +94,7 @@ interface RunningSession {
   session: {
     repo: RepoSnapshot;
     atoms: ReturnType<typeof atomsFromRepo>;
-    allAtoms: ReturnType<typeof atomsFromRepo>;
+    summaries: AtomSummary[];
     machine: LearningMachine;
   };
   /** 当前排程摘要；提交/评分/重置后更新，state 读取不再重算。 */
@@ -209,7 +222,9 @@ function decodeSnapshot(repoJson: string): RepoSnapshot {
     throw new BridgeError("BAD_REPO", "缺少 repo snapshot JSON");
   }
   try {
-    return decodeRepoSnapshot(encoder.encode(repoJson));
+    // 移动端内容包来自随包资产，指纹在打包时已校验；启动时不再为每次
+    // 解码重算全量内容 SHA-256，也免去 UTF-8 编解码往返。
+    return decodeRepoSnapshotText(repoJson, { verifyContentHash: false });
   } catch (cause) {
     throw new BridgeError(
       "BAD_REPO",
@@ -228,7 +243,7 @@ function decodeAlgodata(
     return null;
   }
   try {
-    const value = jsonCodec.decode(encoder.encode(algodataJson));
+    const value = decodeText(algodataJson);
     if (!Array.isArray(value)) {
       throw new Error("algodata 必须是数组");
     }
@@ -291,8 +306,31 @@ function assemble(repo: RepoSnapshot, config: LearningConfig): Assembled {
   };
 }
 
+type SummaryPrepared = {
+  summaries: AtomSummary[];
+  selection: ReturnType<typeof selectAtoms<AtomSummary>>;
+  plan: JsonObject;
+};
+
+/** 轻量准备：只读算法状态做选材，不展开任何内容。 */
+function prepareSummary(
+  repo: RepoSnapshot,
+  config: LearningConfig,
+): SummaryPrepared {
+  const summaries = summarizeRepo(repo, {
+    algorithm: createDefaultAlgorithmRegistry().require(config.algorithm),
+    clock,
+  });
+  const selection = selectAtoms(summaries, selectionOptions(config));
+  return {
+    summaries,
+    selection,
+    plan: planFromSelection(summaries, selection, config),
+  };
+}
+
 function planFromSelection(
-  allAtoms: ReturnType<typeof atomsFromRepo>,
+  allAtoms: readonly SelectableAtom[],
   selection: ReturnType<typeof selectAtoms>,
   config: LearningConfig,
 ): JsonObject {
@@ -308,21 +346,25 @@ function planFromSelection(
   };
 }
 
-function planFromAtoms(
-  allAtoms: ReturnType<typeof atomsFromRepo>,
+function planFromSummaries(
+  summaries: readonly AtomSummary[],
   config: LearningConfig,
 ): JsonObject {
-  const selection = selectAtoms(allAtoms, selectionOptions(config));
-  return planFromSelection(allAtoms, selection, config);
+  const selection = selectAtoms(summaries, selectionOptions(config));
+  return planFromSelection(summaries, selection, config);
 }
 
 function startSession(
   repo: RepoSnapshot,
   config: LearningConfig,
-  prepared: Assembled,
+  prepared: SummaryPrepared,
   seed?: string,
 ) {
-  const selected = prepared.selected;
+  const selected = materializeAtoms(
+    repo,
+    assemblyOptions(config),
+    prepared.selection.selected.map((atom) => atom.ident),
+  );
   const machine = LearningMachine.create(selected, {
     random: Math.random,
     contentHash: repo.contentHash,
@@ -330,14 +372,14 @@ function startSession(
     puzzles: PuzzleLibrary.fromSources(repo.puzzles),
     puzzleDefaults: config.puzzleDefaults,
   });
-  return { repo, atoms: selected, allAtoms: prepared.allAtoms, machine };
+  return { repo, atoms: selected, summaries: prepared.summaries, machine };
 }
 
 function restoreSession(
   repo: RepoSnapshot,
   config: LearningConfig,
   sessionJson: string,
-  prepared: Assembled,
+  prepared: SummaryPrepared,
 ) {
   let stored: StoredSession;
   try {
@@ -353,18 +395,11 @@ function restoreSession(
   }
   assertRepoIdentity(stored.machine, repo);
 
-  const allAtoms = prepared.allAtoms;
-  const byIdent = new Map(allAtoms.map((atom) => [atom.ident, atom]));
-  const atoms = stored.atomIdents.map((ident) => {
-    const atom = byIdent.get(ident);
-    if (atom === undefined) {
-      throw new BridgeError(
-        "SESSION_ATOM_MISSING",
-        `会话引用的原子不存在: ${ident}`,
-      );
-    }
-    return atom;
-  });
+  const atoms = materializeAtoms(
+    repo,
+    assemblyOptions(config),
+    stored.atomIdents,
+  );
   const machine = LearningMachine.fromSnapshot(
     stored.machine,
     new Map(atoms.map((atom) => [atom.ident, atom])),
@@ -374,11 +409,11 @@ function restoreSession(
       puzzleDefaults: config.puzzleDefaults,
     },
   );
-  return { repo, atoms, allAtoms, machine };
+  return { repo, atoms, summaries: prepared.summaries, machine };
 }
 
 function planOf(repo: RepoSnapshot, config: LearningConfig) {
-  return assemble(repo, config).plan;
+  return prepareSummary(repo, config).plan;
 }
 
 /** overview entries 默认上限（统计/负荷永远基于全量） */
@@ -563,10 +598,10 @@ function createSessionInternal(
   const algodata = decodeAlgodata(algodataJson);
   if (algodata !== null) {
     repo.algodata = algodata;
-    assertRepoSnapshot(repo);
+    assertRepoSnapshot(repo, { verifyContentHash: false });
   }
 
-  const prepared = assemble(repo, config);
+  const prepared = prepareSummary(repo, config);
   const session = sessionJson === null || sessionJson === undefined ||
       sessionJson === ""
     ? startSession(repo, config, prepared, seed ?? undefined)
@@ -630,7 +665,7 @@ function submitInternal(handle: string, interactionJson: string): string {
   const outcome = running.session.machine.reportInteraction(
     interaction as never,
   );
-  running.plan = planFromAtoms(running.session.allAtoms, running.config);
+  running.plan = planFromSummaries(running.session.summaries, running.config);
   return ok({
     outcome,
     state: stateOf(running),
@@ -644,7 +679,7 @@ function debugRateInternal(handle: string, ratingValue: unknown): string {
   const running = requireSession(handle);
   const rating = validateRating(ratingValue);
   running.session.machine.report(rating);
-  running.plan = planFromAtoms(running.session.allAtoms, running.config);
+  running.plan = planFromSummaries(running.session.summaries, running.config);
   return ok({
     rating,
     state: stateOf(running),
@@ -673,7 +708,7 @@ function snapshotInternal(handle: string): string {
 
 function resetInternal(handle: string): string {
   const running = requireSession(handle);
-  const prepared = assemble(running.repo, running.config);
+  const prepared = prepareSummary(running.repo, running.config);
   running.session = startSession(
     running.repo,
     running.config,

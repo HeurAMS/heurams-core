@@ -6,7 +6,12 @@
  * @module
  */
 
-import { jsonCodec, type JsonObject, type JsonValue } from "../core/mod.ts";
+import {
+  decodeText,
+  jsonCodec,
+  type JsonObject,
+  type JsonValue,
+} from "../core/mod.ts";
 import { computeRepoContentHash, isContentHash } from "./content_hash.ts";
 import {
   type AlgodataEntry,
@@ -18,9 +23,20 @@ import {
   type RepoSnapshotContent,
 } from "./types.ts";
 
+export interface SnapshotValidationOptions {
+  /**
+   * 是否重新计算并比对 contentHash。
+   *
+   * 内容包在打包/远端加载时已经比对过；移动端启动时每次重算 950 条内容的
+   * SHA-256 是纯浪费（QuickJS 下可达秒级）。运行时桥可以关闭这一项。
+   */
+  verifyContentHash?: boolean;
+}
+
 /** 校验任意值是否是合法的 RepoSnapshot */
 export function assertRepoSnapshot(
   value: unknown,
+  options: SnapshotValidationOptions = {},
 ): asserts value is RepoSnapshot {
   if (!isPlainObject(value)) {
     throw new RepoError("RepoSnapshot 必须是对象");
@@ -106,13 +122,15 @@ export function assertRepoSnapshot(
   if (!isContentHash(contentHash)) {
     throw new RepoError("RepoSnapshot.contentHash 缺失或格式非法");
   }
-  const expected = computeRepoContentHash(
-    value as unknown as RepoContent,
-  );
-  if (contentHash !== expected) {
-    throw new RepoError(
-      `RepoSnapshot.contentHash 与内容不匹配（期望 ${expected}，收到 ${contentHash}）`,
+  if (options.verifyContentHash !== false) {
+    const expected = computeRepoContentHash(
+      value as unknown as RepoContent,
     );
+    if (contentHash !== expected) {
+      throw new RepoError(
+        `RepoSnapshot.contentHash 与内容不匹配（期望 ${expected}，收到 ${contentHash}）`,
+      );
+    }
   }
 }
 
@@ -135,9 +153,22 @@ export function encodeRepoSnapshot(snapshot: RepoSnapshot): Uint8Array {
 }
 
 /** 从字节解码并校验快照 */
-export function decodeRepoSnapshot(bytes: Uint8Array): RepoSnapshot {
+export function decodeRepoSnapshot(
+  bytes: Uint8Array,
+  options: SnapshotValidationOptions = {},
+): RepoSnapshot {
   const value = jsonCodec.decode(bytes);
-  assertRepoSnapshot(value);
+  assertRepoSnapshot(value, options);
+  return value;
+}
+
+/** 从 JSON 文本解码并校验快照（宿主已经持有文本时免去 UTF-8 往返）。 */
+export function decodeRepoSnapshotText(
+  text: string,
+  options: SnapshotValidationOptions = {},
+): RepoSnapshot {
+  const value = decodeText(text);
+  assertRepoSnapshot(value, options);
   return value;
 }
 
