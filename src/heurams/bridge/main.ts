@@ -81,8 +81,11 @@ interface RunningSession {
   session: {
     repo: RepoSnapshot;
     atoms: ReturnType<typeof atomsFromRepo>;
+    allAtoms: ReturnType<typeof atomsFromRepo>;
     machine: LearningMachine;
   };
+  /** 当前排程摘要；提交/评分/重置后更新，state 读取不再重算。 */
+  plan: JsonObject;
 }
 
 const sessions = new Map<string, RunningSession>();
@@ -269,14 +272,57 @@ function selectionOptions(config: LearningConfig): SelectionOptions {
   return resolveSelectionOptions(config);
 }
 
+type Assembled = {
+  allAtoms: ReturnType<typeof atomsFromRepo>;
+  selection: ReturnType<typeof selectAtoms>;
+  selected: ReturnType<typeof atomsFromRepo>;
+  plan: JsonObject;
+};
+
+/** 组装一次内容并算出选材/排程；createSession/overview 共用。 */
+function assemble(repo: RepoSnapshot, config: LearningConfig): Assembled {
+  const allAtoms = atomsFromRepo(repo, assemblyOptions(config));
+  const selection = selectAtoms(allAtoms, selectionOptions(config));
+  return {
+    allAtoms,
+    selection,
+    selected: selection.selected,
+    plan: planFromSelection(allAtoms, selection, config),
+  };
+}
+
+function planFromSelection(
+  allAtoms: ReturnType<typeof atomsFromRepo>,
+  selection: ReturnType<typeof selectAtoms>,
+  config: LearningConfig,
+): JsonObject {
+  return {
+    algorithm: config.algorithm,
+    scheduledNew: config.scheduledNew,
+    totalItems: allAtoms.length,
+    activatedItems: selection.due.length + selection.notDue.length,
+    freshItems: selection.fresh.length,
+    dueItems: selection.due.length,
+    newItems: Math.min(selection.fresh.length, config.scheduledNew),
+    selectedItems: selection.selected.length,
+  };
+}
+
+function planFromAtoms(
+  allAtoms: ReturnType<typeof atomsFromRepo>,
+  config: LearningConfig,
+): JsonObject {
+  const selection = selectAtoms(allAtoms, selectionOptions(config));
+  return planFromSelection(allAtoms, selection, config);
+}
+
 function startSession(
   repo: RepoSnapshot,
   config: LearningConfig,
+  prepared: Assembled,
   seed?: string,
 ) {
-  const options = assemblyOptions(config);
-  const allAtoms = atomsFromRepo(repo, options);
-  const selected = selectAtoms(allAtoms, selectionOptions(config)).selected;
+  const selected = prepared.selected;
   const machine = LearningMachine.create(selected, {
     random: Math.random,
     contentHash: repo.contentHash,
@@ -284,13 +330,14 @@ function startSession(
     puzzles: PuzzleLibrary.fromSources(repo.puzzles),
     puzzleDefaults: config.puzzleDefaults,
   });
-  return { repo, atoms: selected, machine };
+  return { repo, atoms: selected, allAtoms: prepared.allAtoms, machine };
 }
 
 function restoreSession(
   repo: RepoSnapshot,
   config: LearningConfig,
   sessionJson: string,
+  prepared: Assembled,
 ) {
   let stored: StoredSession;
   try {
@@ -306,8 +353,7 @@ function restoreSession(
   }
   assertRepoIdentity(stored.machine, repo);
 
-  const options = assemblyOptions(config);
-  const allAtoms = atomsFromRepo(repo, options);
+  const allAtoms = prepared.allAtoms;
   const byIdent = new Map(allAtoms.map((atom) => [atom.ident, atom]));
   const atoms = stored.atomIdents.map((ident) => {
     const atom = byIdent.get(ident);
@@ -328,22 +374,11 @@ function restoreSession(
       puzzleDefaults: config.puzzleDefaults,
     },
   );
-  return { repo, atoms, machine };
+  return { repo, atoms, allAtoms, machine };
 }
 
 function planOf(repo: RepoSnapshot, config: LearningConfig) {
-  const allAtoms = atomsFromRepo(repo, assemblyOptions(config));
-  const selection = selectAtoms(allAtoms, selectionOptions(config));
-  return {
-    algorithm: config.algorithm,
-    scheduledNew: config.scheduledNew,
-    totalItems: allAtoms.length,
-    activatedItems: selection.due.length + selection.notDue.length,
-    freshItems: selection.fresh.length,
-    dueItems: selection.due.length,
-    newItems: Math.min(selection.fresh.length, config.scheduledNew),
-    selectedItems: selection.selected.length,
-  };
+  return assemble(repo, config).plan;
 }
 
 /** overview entries 默认上限（统计/负荷永远基于全量） */
@@ -445,8 +480,7 @@ function overviewOf(
   config: LearningConfig,
   limitValue: number | null | undefined,
 ): JsonObject {
-  const atoms = atomsFromRepo(repo, assemblyOptions(config));
-  const selection = selectAtoms(atoms, selectionOptions(config));
+  const { allAtoms: atoms, selection, plan } = assemble(repo, config);
   const today = clock.daystamp();
 
   const freshItems = selection.fresh.length;
@@ -477,7 +511,7 @@ function overviewOf(
   );
 
   return {
-    plan: planOf(repo, config) as unknown as JsonValue,
+    plan: plan as unknown as JsonValue,
     stats: {
       totalItems: atoms.length,
       activatedItems: selection.due.length + selection.notDue.length,
@@ -501,7 +535,7 @@ function stateOf(running: RunningSession): JsonObject {
     phase: machine.progress.processionName ?? machine.state,
     puzzleIndex: machine.progress.puzzleIndex,
     puzzleCount: machine.progress.puzzleCount,
-    plan: planOf(running.repo, running.config) as unknown as JsonValue,
+    plan: running.plan as unknown as JsonValue,
   };
 }
 
@@ -532,19 +566,25 @@ function createSessionInternal(
     assertRepoSnapshot(repo);
   }
 
+  const prepared = assemble(repo, config);
   const session = sessionJson === null || sessionJson === undefined ||
       sessionJson === ""
-    ? startSession(repo, config, seed ?? undefined)
-    : restoreSession(repo, config, sessionJson);
+    ? startSession(repo, config, prepared, seed ?? undefined)
+    : restoreSession(repo, config, sessionJson, prepared);
 
   const handle = handleFor();
-  const running: RunningSession = { repo, config, session };
+  const running: RunningSession = {
+    repo,
+    config,
+    session,
+    plan: prepared.plan,
+  };
   sessions.set(handle, running);
   return ok({
     handle,
     protocolVersion: BRIDGE_PROTOCOL_VERSION,
     state: stateOf(running),
-    plan: planOf(repo, config),
+    plan: running.plan,
   });
 }
 
@@ -590,6 +630,7 @@ function submitInternal(handle: string, interactionJson: string): string {
   const outcome = running.session.machine.reportInteraction(
     interaction as never,
   );
+  running.plan = planFromAtoms(running.session.allAtoms, running.config);
   return ok({
     outcome,
     state: stateOf(running),
@@ -603,6 +644,7 @@ function debugRateInternal(handle: string, ratingValue: unknown): string {
   const running = requireSession(handle);
   const rating = validateRating(ratingValue);
   running.session.machine.report(rating);
+  running.plan = planFromAtoms(running.session.allAtoms, running.config);
   return ok({
     rating,
     state: stateOf(running),
@@ -631,12 +673,17 @@ function snapshotInternal(handle: string): string {
 
 function resetInternal(handle: string): string {
   const running = requireSession(handle);
-  const session = startSession(running.repo, running.config);
-  running.session = session;
+  const prepared = assemble(running.repo, running.config);
+  running.session = startSession(
+    running.repo,
+    running.config,
+    prepared,
+  );
+  running.plan = prepared.plan;
   return ok({
     handle,
     state: stateOf(running),
-    plan: planOf(running.repo, running.config),
+    plan: running.plan,
   });
 }
 
