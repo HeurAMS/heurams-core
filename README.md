@@ -35,6 +35,7 @@ src/heurams/
   puzzles/              Puzzle IR v1、Lisp 谜题 DSL、legacy 适配、物化、判分
     tui/                IR 的 TUI 参考渲染器 + 交互控制器
   web/                  Web IR 渲染器（浏览器 app）、HTTP 协议、demo 服务端
+  bridge/              Flutter/QuickJS 内核桥（globalThis.HeurAMS）+ 构建脚本
   infra/                早期工具（hasher/fsm/timer），独立于学习主线
   main.ts               Web demo 入口
   deno.json             import map 与 task
@@ -102,6 +103,9 @@ deno task repo:review -- --algorithm NSP-0 --all
 deno task repo:review -- --config my-config.toml
 deno task repo:review -- --auto     # smoke test
 
+# Flutter/QuickJS 内核桥 JS（KiriMemo 等客户端）
+deno task bridge:build
+
 # 浏览器 Web demo（先构建前端，再启动 HTTP 服务）
 deno task web:demo                  # http://127.0.0.1:8787/（完整前端）
                                     # 精简调试前端: http://127.0.0.1:8787/lite
@@ -138,6 +142,8 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
 - ✅ TUI 参考渲染器 + cngk 真实复习 demo；
 - ✅ Web IR 渲染器 + server demo（真实 cngk 会话或三型 showcase）；
 - ✅ 浏览器/Deno 都能只靠 IR 渲染，不执行 Lisp；
+- ✅ Flutter/QuickJS 内核桥（无 ES module 导出、JSON 协议、快照/algodata
+  由宿主持久化）；
 - ✅ GitHub Actions CI（check/lint/fmt/test）。
 
 ## 仓库与状态
@@ -166,7 +172,7 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
 - 调度：`models/algorithms/`（SM-2 / NSP-0 / SM-15M / FSRS + registry）；
 - 会话：`machine/session_store.ts` + Deno/OPFS store（algodata + machine
   快照）；
-- 验证：CI（`.github/workflows/ci.yml`）+ 530 个测试。
+- 验证：CI（`.github/workflows/ci.yml`）+ 534 个测试。
 
 ## 已知边界（非核心）
 
