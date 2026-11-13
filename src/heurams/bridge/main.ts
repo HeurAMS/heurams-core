@@ -117,6 +117,35 @@ function getReplInterpreter(): Lispite {
   return replInterpreter ??= new Lispite();
 }
 
+/** JS 调试控制台：在 global 作用域执行源码，返回可读文本。 */
+function debugEvalInternal(source: string): string {
+  let value: unknown;
+  try {
+    // 间接 eval 保持在 global 作用域，能访问 globalThis.HeurAMS。
+    value = (0, eval)(source);
+  } catch (error) {
+    throw new BridgeError(
+      "JS_EVAL_ERROR",
+      error instanceof Error ? error.message : String(error),
+      { cause: error },
+    );
+  }
+  const type = value === null ? "null" : typeof value;
+  let rendered: string;
+  if (typeof value === "string") {
+    rendered = value;
+  } else if (typeof value === "undefined") {
+    rendered = "undefined";
+  } else {
+    try {
+      rendered = JSON.stringify(value, null, 2) ?? String(value);
+    } catch {
+      rendered = String(value);
+    }
+  }
+  return ok({ value: rendered, type });
+}
+
 function lispiteEvalInternal(source: string): string {
   const text = source.trim();
   if (text === ":help" || text === ":h") {
@@ -735,6 +764,9 @@ const bridge = {
   },
   lispiteEval(source: string): string {
     return wrap(() => lispiteEvalInternal(source));
+  },
+  debugEval(source: string): string {
+    return wrap(() => debugEvalInternal(source));
   },
   lispiteReset(): string {
     return wrap(() => {

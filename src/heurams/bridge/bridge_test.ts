@@ -35,6 +35,7 @@ interface Bridge {
   ): string;
   lispiteEval(source: string): string;
   lispiteReset(): string;
+  debugEval(source: string): string;
   createSession(
     repoJson: string,
     configJson?: string | null,
@@ -484,4 +485,24 @@ Deno.test("bridge: Lispite REPL 求值/持久环境/reset/错误", () => {
   bridge.lispiteReset();
   const afterReset = evalOne("x");
   assertEquals(afterReset["ok"], false);
+});
+
+Deno.test("bridge: debugEval 执行 JS 并可读取 HeurAMS", () => {
+  const value = parse(bridge.debugEval("1 + 2"));
+  assertEquals(value["ok"], true);
+  assertEquals((value["data"] as Record<string, unknown>)["value"], "3");
+  assertEquals((value["data"] as Record<string, unknown>)["type"], "number");
+
+  const protocol = parse(bridge.debugEval("typeof HeurAMS"));
+  assertEquals(
+    (protocol["data"] as Record<string, unknown>)["value"],
+    "object",
+  );
+
+  const bad = parse(bridge.debugEval("throw new Error('boom')"));
+  assertEquals(bad["ok"], false);
+  assertEquals(
+    (bad["error"] as Record<string, unknown>)["code"],
+    "JS_EVAL_ERROR",
+  );
 });
