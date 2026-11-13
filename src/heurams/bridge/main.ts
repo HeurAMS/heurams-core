@@ -50,6 +50,13 @@ import {
   type Rating,
 } from "../models/particles/mod.ts";
 import { PuzzleLibrary } from "../puzzles/library.ts";
+import { DEFAULT_BUDGET, withBudget } from "../lispite/budget.ts";
+import {
+  formatValue,
+  Lispite,
+  type LispiteValue,
+  parseProgram,
+} from "../lispite/index.ts";
 import { createSeed } from "../puzzles/rng.ts";
 import { atomsFromRepo } from "../repo/assemble.ts";
 import { decodeRepoSnapshot, encodeRepoSnapshot } from "../repo/snapshot.ts";
@@ -80,6 +87,62 @@ interface RunningSession {
 
 const sessions = new Map<string, RunningSession>();
 let nextHandle = 1;
+let replInterpreter: Lispite | null = null;
+
+const LISP_REPL_HELP = [
+  "Lispite REPL 命令:",
+  "  :help          显示帮助",
+  "  :reset         重置解释器，清空用户定义",
+  "  :env [前缀]    列出全局绑定",
+  "其他输入按 Lispite 表达式求值；支持 :load 需要文件系统，移动端不可用。",
+].join("\n");
+
+function getReplInterpreter(): Lispite {
+  return replInterpreter ??= new Lispite();
+}
+
+function lispiteEvalInternal(source: string): string {
+  const text = source.trim();
+  if (text === ":help" || text === ":h") {
+    return ok({ output: LISP_REPL_HELP });
+  }
+  if (text === ":reset") {
+    replInterpreter = new Lispite();
+    return ok({ output: "解释器已重置" });
+  }
+  if (text.startsWith(":env") || text.startsWith(":bindings")) {
+    const prefix = text.split(/\s+/)[1] ?? "";
+    const names = getReplInterpreter().globalEnvironment
+      .names()
+      .filter((name) => name.startsWith(prefix))
+      .sort();
+    return ok({
+      output: names.length === 0
+        ? "当前没有全局绑定"
+        : `全局绑定 (${names.length}):\n${names.join("  ")}`,
+    });
+  }
+  if (text.startsWith(":")) {
+    return fail(
+      new BridgeError(
+        "LISP_REPL_COMMAND",
+        `移动端 REPL 不支持命令: ${text}（可用 :help / :reset / :env）`,
+      ),
+    );
+  }
+  try {
+    const forms: LispiteValue[] = parseProgram(source);
+    if (forms.length === 0) return ok({ output: "" });
+    const value = withBudget(
+      DEFAULT_BUDGET,
+      () => getReplInterpreter().evaluateBody(forms),
+    );
+    return ok({ output: formatValue(value) });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new BridgeError("LISP_ERROR", message);
+  }
+}
 
 class BridgeError extends Error {
   readonly code: string;
@@ -587,6 +650,15 @@ const bridge = {
     algodataJson?: string | null,
   ): string {
     return wrap(() => getPlan(repoJson, configJson, algodataJson));
+  },
+  lispiteEval(source: string): string {
+    return wrap(() => lispiteEvalInternal(source));
+  },
+  lispiteReset(): string {
+    return wrap(() => {
+      replInterpreter = new Lispite();
+      return ok({ reset: true });
+    });
   },
   overview(
     repoJson: string,

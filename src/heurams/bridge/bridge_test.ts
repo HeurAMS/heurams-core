@@ -33,6 +33,8 @@ interface Bridge {
     algodataJson?: string | null,
     limit?: number | null,
   ): string;
+  lispiteEval(source: string): string;
+  lispiteReset(): string;
   createSession(
     repoJson: string,
     configJson?: string | null,
@@ -453,4 +455,33 @@ Deno.test("bridge: overview 无效 config/repo 走统一 error envelope", () => 
     (badAlgodata["error"] as Record<string, unknown>)["code"],
     "BAD_ALGODATA",
   );
+});
+
+Deno.test("bridge: Lispite REPL 求值/持久环境/reset/错误", () => {
+  const evalOne = (source: string) => parse(bridge.lispiteEval(source));
+  const first = evalOne("(+ 1 2)");
+  assertEquals(first["ok"], true);
+  assertEquals((first["data"] as Record<string, unknown>)["output"], "3");
+
+  const define = evalOne("(define x 41)");
+  assertEquals(define["ok"], true);
+  const second = evalOne("(+ x 1)");
+  assertEquals((second["data"] as Record<string, unknown>)["output"], "42");
+
+  const help = evalOne(":help");
+  assertEquals(
+    String((help["data"] as Record<string, unknown>)["output"]).includes(
+      "Lispite REPL",
+    ),
+    true,
+  );
+
+  const bad = evalOne("(+ 1");
+  assertEquals(bad["ok"], false);
+  const error = bad["error"] as Record<string, unknown>;
+  assertEquals(error["code"], "LISP_ERROR");
+
+  bridge.lispiteReset();
+  const afterReset = evalOne("x");
+  assertEquals(afterReset["ok"], false);
 });

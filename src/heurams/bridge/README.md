@@ -25,6 +25,8 @@ deno task bridge:build
 | --------------- | ----------------------------------------------------------- | ------------------------------------------------------------ |
 | `plan`          | `repoJson, configJson?, algodataJson?`                      | 选材统计                                                     |
 | `overview`      | `repoJson, configJson?, algodataJson?, limit?`              | `{plan, stats, algorithms, entries, load}`；entries 默认 500 |
+| `lispiteEval`   | `source`                                                    | `{output}`：在持久 Lispite REPL 环境求值                     |
+| `lispiteReset`  | -                                                           | 重置 Lispite REPL 全局环境                                   |
 | `createSession` | `repoJson, configJson?, sessionJson?, algodataJson?, seed?` | `{handle, protocolVersion, state, plan}`                     |
 | `state`         | `handle`                                                    | `state`                                                      |
 | `submit`        | `handle, interactionJson`                                   | `{outcome, state, algodata}`                                 |
