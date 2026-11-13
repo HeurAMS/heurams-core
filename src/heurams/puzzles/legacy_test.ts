@@ -93,11 +93,12 @@ function createContext(
     readonly id?: string;
     readonly seed?: string;
     readonly alia?: string;
+    readonly payload?: JsonObject;
   } = {},
 ): LegacyPuzzleContext {
   return {
     definition,
-    payload: {},
+    payload: options.payload ?? {},
     random: options.random ?? createRandom(1),
     id: options.id ?? "临安春雨初霁:procession-0:0",
     seed: options.seed ?? "seed-0",
@@ -120,6 +121,7 @@ function materialize(
     readonly id?: string;
     readonly seed?: string;
     readonly alia?: string;
+    readonly payload?: JsonObject;
   } = {},
 ): Materialized {
   const context = createContext(definition, options);
@@ -345,6 +347,25 @@ Deno.test("cloze: 挖空数按 min_denominator 计算并夹紧", () => {
     () => materialize({ ...clozeDefinition, min_denominator: 0 }),
     PuzzleError,
     "min_denominator",
+  );
+});
+
+Deno.test("cloze: 全挖空时给可选上下文提示（避免无题面）", () => {
+  const { result } = materialize(
+    { ...clozeDefinition, text: "临安/春雨/初霁/", min_denominator: 1 },
+    { payload: { translation: "临安春雨初霁" } },
+  );
+  const reveals = flatten(result.draft.view).filter((node) =>
+    node.type === "reveal"
+  );
+  assertEquals(reveals.length, 1);
+  assertEquals(
+    reveals[0].type === "reveal" ? reveals[0].label : "",
+    "上下文提示",
+  );
+  assertEquals(
+    result.needs.find((need) => need.path === "payload.translation")?.value,
+    "临安春雨初霁",
   );
 });
 

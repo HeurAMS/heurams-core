@@ -90,7 +90,7 @@ export function materializeLegacyPuzzle(
       draft = materializeRecognition(reader);
       break;
     case "cloze":
-      draft = materializeCloze(reader, context.random);
+      draft = materializeCloze(reader, context.random, context.payload);
       break;
     case "mcq":
       draft = materializeMcq(reader, context.random);
@@ -157,6 +157,7 @@ function materializeRecognition(reader: LegacyFieldReader): PuzzleDraft {
 function materializeCloze(
   reader: LegacyFieldReader,
   random: () => number,
+  payload: JsonObject,
 ): PuzzleDraft {
   const text = reader.string("text");
   const delimiter = reader.string("delimiter");
@@ -207,6 +208,21 @@ function materializeCloze(
     { type: "cloze", tokens, label: "原文", size: "md" },
   ];
   if (hint.trim().length > 0) children.push(hintReveal(hint));
+  // 兜底 UX：当所有词都被挖空时，题干没有任何上下文，用户无法作答。
+  // 用 payload 的 translation/note 给一个可选「上下文提示」；classic 旧配置
+  // （min_denominator=1）或单词条目会命中。提示需要用户主动展开，不直接答题。
+  if (blankCount === words.length) {
+    const context = payloadContext(payload);
+    if (context !== null) {
+      reader.recordNeed(context.path, context.value);
+      children.push({
+        type: "reveal",
+        label: "上下文提示",
+        open: "manual",
+        children: [{ type: "text", role: "hint", text: context.text }],
+      });
+    }
+  }
   children.push(submitActions());
 
   const grading: AutoPuzzleGrading = {
@@ -222,6 +238,37 @@ function materializeCloze(
     grading,
     data,
   };
+}
+
+/** 取 payload 里可用的上下文提示（translation 优先，其次 note） */
+function payloadContext(
+  payload: JsonObject,
+): { path: string; value: JsonValue; text: string } | null {
+  const translation = payload["translation"];
+  if (typeof translation === "string" && translation.trim().length > 0) {
+    return {
+      path: "payload.translation",
+      value: translation,
+      text: translation.trim(),
+    };
+  }
+  const note = payload["note"];
+  if (typeof note === "string" && note.trim().length > 0) {
+    return { path: "payload.note", value: note, text: note.trim() };
+  }
+  if (Array.isArray(note)) {
+    const lines = note.filter((item): item is string =>
+      typeof item === "string"
+    ).map((item) => item.trim()).filter((item) => item.length > 0);
+    if (lines.length > 0) {
+      return {
+        path: "payload.note",
+        value: note,
+        text: lines.join("\n"),
+      };
+    }
+  }
+  return null;
 }
 
 /** mcq：从 mapping 随机抽题，每题 4 个选项（正确 + 干扰池），自动判分 */
@@ -468,6 +515,11 @@ class LegacyFieldReader {
   /** 已读取并校验的字段（按读取顺序） */
   get needs(): PuzzleNeed[] {
     return this.#needs;
+  }
+
+  /** 记录一个非 definition 来源的依赖（如 payload.translation） */
+  recordNeed(path: string, value: JsonValue): void {
+    this.#needs.push({ path, value });
   }
 
   /** 字段的诊断路径，如 `puzzles.FillBlank.text` */

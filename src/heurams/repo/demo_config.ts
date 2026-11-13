@@ -18,7 +18,7 @@ import {
 
 /** cngk 的谜题默认值（来自经典 config 的 interface.puzzles） */
 export const CNGK_PUZZLE_DEFAULTS: JsonObject = {
-  cloze: { min_denominator: " 1" },
+  cloze: { min_denominator: " 2" },
   mcq: { max_riddles_num: "2" },
 };
 
