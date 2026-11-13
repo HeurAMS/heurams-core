@@ -15,12 +15,20 @@
  * resetSession / dispose。Dart 侧负责把 snapshot + algodata 持久化到本地存储，
  * 下次启动 createSession 时传回。
  *
+ * 无会话方法：plan / overview 只读内容与 algodata，返回页面（单元集/统计/负荷）
+ * 需要的汇总数据，不创建会话。
+ *
  * 不依赖 Deno API、文件系统或网络；内容快照与用户状态全部由宿主传入。
  * @module
  */
 
 import "./polyfills.ts";
-import { jsonCodec, type JsonObject, type JsonValue } from "../core/mod.ts";
+import {
+  isJsonObject,
+  jsonCodec,
+  type JsonObject,
+  type JsonValue,
+} from "../core/mod.ts";
 import {
   DEFAULT_LEARNING_CONFIG,
   type LearningConfig,
@@ -36,6 +44,7 @@ import {
 } from "../machine/session_store.ts";
 import { createDefaultAlgorithmRegistry } from "../models/algorithms/mod.ts";
 import {
+  type Atom,
   type Clock,
   createLispiteExpander,
   type Rating,
@@ -45,11 +54,7 @@ import { createSeed } from "../puzzles/rng.ts";
 import { atomsFromRepo } from "../repo/assemble.ts";
 import { decodeRepoSnapshot, encodeRepoSnapshot } from "../repo/snapshot.ts";
 import { assertRepoIdentity } from "../repo/session.ts";
-import {
-  type AlgodataEntry,
-  RepoError,
-  type RepoSnapshot,
-} from "../repo/types.ts";
+import { type AlgodataEntry, type RepoSnapshot } from "../repo/types.ts";
 import { assertRepoSnapshot } from "../repo/snapshot.ts";
 
 /** 桥协议版本；协议有破坏性变更时 +1 */
@@ -171,6 +176,22 @@ function decodeAlgodata(
   }
 }
 
+/** 解码 repo/config/algodata 三个入参（plan / overview 共用） */
+function loadRepoInputs(
+  repoJson: string,
+  configJson: string | null | undefined,
+  algodataJson: string | null | undefined,
+): { repo: RepoSnapshot; config: LearningConfig } {
+  const config = parseConfig(configJson);
+  const repo = decodeSnapshot(repoJson);
+  const algodata = decodeAlgodata(algodataJson);
+  if (algodata !== null) {
+    repo.algodata = algodata;
+    assertRepoSnapshot(repo);
+  }
+  return { repo, config };
+}
+
 function assemblyOptions(config: LearningConfig) {
   return {
     algorithm: createDefaultAlgorithmRegistry().require(config.algorithm),
@@ -262,6 +283,152 @@ function planOf(repo: RepoSnapshot, config: LearningConfig) {
   };
 }
 
+/** overview entries 默认上限（统计/负荷永远基于全量） */
+const OVERVIEW_DEFAULT_LIMIT = 500;
+/** 负荷图固定展示 14 天 */
+const OVERVIEW_LOAD_DAYS = 14;
+/** 复习次数字段优先级：经典累计次数 → 兼容别名 */
+const REVIEW_COUNT_KEYS = ["real_rept", "reps", "rept"] as const;
+
+/** 从一份算法数据里读复习次数；没有可识别字段返回 null */
+function reviewCountFromRecord(data: JsonObject): number | null {
+  for (const key of REVIEW_COUNT_KEYS) {
+    const value = data[key];
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+  }
+  return null;
+}
+
+/**
+ * 单个原子的累计复习次数（尽力而为）
+ *
+ * 优先当前算法记录；旧数据迁移后当前记录可能没有计数字段，再按 algodata 里
+ * 其它算法记录兜底，都没有就记 0——绝不因为字段缺失抛错。
+ */
+function reviewCountOf(atom: Atom): number {
+  const active = reviewCountFromRecord(atom.electron.data);
+  if (active !== null) return active;
+  for (const record of Object.values(atom.electron.algodata)) {
+    if (!isJsonObject(record)) continue;
+    const count = reviewCountFromRecord(record);
+    if (count !== null) return count;
+  }
+  return 0;
+}
+
+/** 只保留有限且非负的 daystamp；Infinity / NaN / -1 一律 null */
+function finiteDaystamp(value: number): number | null {
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/** 规范化 entries limit：undefined/非法/<=0 → 500；不超过总数 */
+function normalizeOverviewLimit(
+  value: number | null | undefined,
+  total: number,
+): number {
+  const parsed = typeof value === "number" && Number.isFinite(value)
+    ? Math.floor(value)
+    : NaN;
+  const limit = Number.isFinite(parsed) && parsed > 0
+    ? parsed
+    : OVERVIEW_DEFAULT_LIMIT;
+  return Math.min(limit, total);
+}
+
+/** 组装单条 overview entry（内容字段原样读取，不改写） */
+function overviewEntryOf(atom: Atom, today: number): JsonObject {
+  const content = atom.content;
+  const rawText = content["content"];
+  const text = typeof rawText === "string" ? rawText : atom.ident;
+
+  const rawNote = content["note"];
+  let note = "";
+  if (typeof rawNote === "string") {
+    note = rawNote;
+  } else if (Array.isArray(rawNote)) {
+    const first = rawNote[0];
+    if (typeof first === "string") note = first;
+  }
+
+  const rawTranslation = content["translation"];
+  const translation = typeof rawTranslation === "string" ? rawTranslation : "";
+
+  const nextDate = finiteDaystamp(atom.electron.nextDate());
+  const intervalDays = nextDate === null ? null : Math.max(0, nextDate - today);
+  const state = !atom.isActivated()
+    ? "fresh"
+    : atom.isDue()
+    ? "due"
+    : "learned";
+
+  return {
+    ident: atom.ident,
+    text,
+    state,
+    nextDate,
+    intervalDays,
+    note,
+    translation,
+  };
+}
+
+/**
+ * overview 数据：页面用的真实条目 + 统计 + 14 天负荷
+ *
+ * stats/load 永远基于全部 atoms；只有 entries 受 limit 截断。
+ */
+function overviewOf(
+  repo: RepoSnapshot,
+  config: LearningConfig,
+  limitValue: number | null | undefined,
+): JsonObject {
+  const atoms = atomsFromRepo(repo, assemblyOptions(config));
+  const selection = selectAtoms(atoms, selectionOptions(config));
+  const today = clock.daystamp();
+
+  const freshItems = selection.fresh.length;
+  let reviewCount = 0;
+  for (const atom of atoms) reviewCount += reviewCountOf(atom);
+
+  const load: { dayOffset: number; due: number; newItems: number }[] = [];
+  for (let dayOffset = 0; dayOffset < OVERVIEW_LOAD_DAYS; dayOffset++) {
+    load.push({
+      dayOffset,
+      due: 0,
+      newItems: dayOffset === 0 ? Math.min(freshItems, config.scheduledNew) : 0,
+    });
+  }
+  for (const atom of atoms) {
+    if (!atom.isActivated()) continue;
+    const nextDate = finiteDaystamp(atom.electron.nextDate());
+    if (nextDate === null) continue;
+    // 脏数据里 next_date 可能是小数：向下取整后再落桶，避免越界
+    const offset = Math.max(0, Math.floor(nextDate - today));
+    if (offset >= OVERVIEW_LOAD_DAYS) continue;
+    load[offset].due += 1;
+  }
+
+  const limit = normalizeOverviewLimit(limitValue, atoms.length);
+  const entries = atoms.slice(0, limit).map((atom) =>
+    overviewEntryOf(atom, today)
+  );
+
+  return {
+    plan: planOf(repo, config) as unknown as JsonValue,
+    stats: {
+      totalItems: atoms.length,
+      activatedItems: selection.due.length + selection.notDue.length,
+      dueItems: selection.due.length,
+      freshItems,
+      learnedItems: selection.notDue.length,
+      reviewCount,
+    },
+    algorithms: createDefaultAlgorithmRegistry().names(),
+    entries,
+    load: load as unknown as JsonValue,
+  };
+}
+
 function stateOf(running: RunningSession): JsonObject {
   const machine = running.session.machine;
   return {
@@ -323,14 +490,18 @@ function getPlan(
   configJson: string | null | undefined,
   algodataJson: string | null | undefined,
 ): string {
-  const config = parseConfig(configJson);
-  const repo = decodeSnapshot(repoJson);
-  const algodata = decodeAlgodata(algodataJson);
-  if (algodata !== null) {
-    repo.algodata = algodata;
-    assertRepoSnapshot(repo);
-  }
+  const { repo, config } = loadRepoInputs(repoJson, configJson, algodataJson);
   return ok(planOf(repo, config));
+}
+
+function getOverview(
+  repoJson: string,
+  configJson: string | null | undefined,
+  algodataJson: string | null | undefined,
+  limit: number | null | undefined,
+): string {
+  const { repo, config } = loadRepoInputs(repoJson, configJson, algodataJson);
+  return ok(overviewOf(repo, config, limit));
 }
 
 function validateRating(value: unknown): Rating {
@@ -416,6 +587,14 @@ const bridge = {
     algodataJson?: string | null,
   ): string {
     return wrap(() => getPlan(repoJson, configJson, algodataJson));
+  },
+  overview(
+    repoJson: string,
+    configJson?: string | null,
+    algodataJson?: string | null,
+    limit?: number | null,
+  ): string {
+    return wrap(() => getOverview(repoJson, configJson, algodataJson, limit));
   },
   createSession(
     repoJson: string,

@@ -21,16 +21,17 @@ deno task bridge:build
 { "ok": false, "error": { "code": "BAD_CONFIG", "message": "..." } }
 ```
 
-| 方法            | 参数                                                        | 返回 data                                |
-| --------------- | ----------------------------------------------------------- | ---------------------------------------- |
-| `plan`          | `repoJson, configJson?, algodataJson?`                      | 选材统计                                 |
-| `createSession` | `repoJson, configJson?, sessionJson?, algodataJson?, seed?` | `{handle, protocolVersion, state, plan}` |
-| `state`         | `handle`                                                    | `state`                                  |
-| `submit`        | `handle, interactionJson`                                   | `{outcome, state, algodata}`             |
-| `debugRate`     | `handle, rating`                                            | `{rating, state, algodata}`              |
-| `snapshot`      | `handle`                                                    | `{session, algodata}`（jsonCodec 文本）  |
-| `resetSession`  | `handle`                                                    | `{handle, state, plan}`                  |
-| `dispose`       | `handle`                                                    | `{disposed:true}`                        |
+| 方法            | 参数                                                        | 返回 data                                                    |
+| --------------- | ----------------------------------------------------------- | ------------------------------------------------------------ |
+| `plan`          | `repoJson, configJson?, algodataJson?`                      | 选材统计                                                     |
+| `overview`      | `repoJson, configJson?, algodataJson?, limit?`              | `{plan, stats, algorithms, entries, load}`；entries 默认 500 |
+| `createSession` | `repoJson, configJson?, sessionJson?, algodataJson?, seed?` | `{handle, protocolVersion, state, plan}`                     |
+| `state`         | `handle`                                                    | `state`                                                      |
+| `submit`        | `handle, interactionJson`                                   | `{outcome, state, algodata}`                                 |
+| `debugRate`     | `handle, rating`                                            | `{rating, state, algodata}`                                  |
+| `snapshot`      | `handle`                                                    | `{session, algodata}`（jsonCodec 文本）                      |
+| `resetSession`  | `handle`                                                    | `{handle, state, plan}`                                      |
+| `dispose`       | `handle`                                                    | `{disposed:true}`                                            |
 
 `state` 形状：
 
@@ -63,6 +64,27 @@ deno task bridge:build
 
 `session` / `algodata` 用 `core/json_codec` 编码（Infinity/NaN
 可保真），宿主只需把 字符串原样存起来，下次 `createSession` 原位传回。
+
+## overview
+
+`overview` 是 KiriMemo 管理/统计/账户页的唯一真实数据源：
+
+```ts
+{
+  plan: CorePlan,
+  stats: { totalItems, activatedItems, dueItems, freshItems, learnedItems, reviewCount },
+  algorithms: string[],
+  entries: Array<{ ident, text, state: "due"|"fresh"|"learned", nextDate: number|null,
+                   intervalDays: number|null, note, translation }>,
+  load: Array<{ dayOffset, due, newItems }>, // 14 天
+}
+```
+
+- `stats` / `load` 永远基于全量 atoms，`entries` 只受可选 `limit`（默认
+  500）限制；
+- fresh 条目的 `nextDate` 可能是 `0`（算法默认值），UI 应按 `state` 判断而不是把
+  0 当日期；
+- Infinity/NaN/-1 的 nextDate 统一转 null，保证 JSON 可序列化。
 
 ## 宿主契约
 
