@@ -198,25 +198,8 @@ function materializeCloze(
     expected[id] = word;
   }
 
-  // 选词填空：正确答案 + 从原文其它词里抽的干扰词，打乱后作为词库。
-  // 全挖空时没有其它词，词库就是原文所有词（仍然只能点击选择）。
-  const correctWords = Object.values(expected);
-  const distractors = words.filter((word, index) =>
-    !blankIndices.has(index) && !correctWords.includes(word)
-  );
-  const distractorCount = Math.min(
-    distractors.length,
-    Math.max(2, 6 - correctWords.length),
-  );
-  const bank = shuffleInPlace(
-    [
-      ...correctWords,
-      ...sampleIndices(distractors.length, distractorCount, random).map(
-        (index) => distractors[index],
-      ),
-    ],
-    random,
-  );
+  // 与经典 cloze 对齐：选项只包含各空位的答案词，顺序打乱；不造干扰项。
+  const bank = shuffleInPlace([...Object.values(expected)], random);
 
   const children: ViewNode[] = [
     // 不加“选词填空/原文”这类标题：题目形态与原文本身已经说清楚了。

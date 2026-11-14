@@ -339,19 +339,15 @@ Deno.test("cloze: 按分隔符挖空并给出正确答案", () => {
   assertEquals(words, ["临安", "春雨", "初霁"]);
 });
 
-Deno.test("cloze: 生成选词词库，包含正确答案与干扰词", () => {
+Deno.test("cloze: 词库只放答案词，顺序打乱且可复现", () => {
   const { result } = materialize(clozeDefinition);
   const grading = expectAutoGrading(result.draft.grading);
   const clozeNode = clozeNodeOf(result);
   assert(clozeNode.bank !== undefined);
   const bank = clozeNode.bank;
-  assertEquals(bank.length, 3); // 1 个正确词 + 2 个可用干扰词
-  for (const answer of Object.values(grading.expected)) {
-    assert(typeof answer === "string");
-    assert(bank.includes(answer), `词库缺少正确答案: ${answer}`);
-  }
-  // 词库不重复，且在相同 seed 下可复现。
-  assertEquals(new Set(bank).size, bank.length);
+  const answers = Object.values(grading.expected);
+  assertEquals(bank.length, answers.length);
+  assertEquals([...bank].sort(), [...answers].sort());
   const again = materialize(clozeDefinition);
   assertEquals(clozeNodeOf(again.result).bank, bank);
 });

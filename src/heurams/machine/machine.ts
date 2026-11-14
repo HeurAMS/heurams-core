@@ -79,6 +79,10 @@ export interface MachineProgress {
   finished: boolean;
   processionIndex: number;
   processionName: string | null;
+  /** 当前阶段内已处理到第几个原子（0 起） */
+  processionPosition: number;
+  /** 当前阶段队列总长度（会因回忆失败 append 增长） */
+  processionTotal: number;
   atom: string | null;
   puzzle: PuzzlePlan | null;
   puzzleIndex: number;
@@ -263,6 +267,8 @@ export class LearningMachine {
         finished: true,
         processionIndex: -1,
         processionName: null,
+        processionPosition: 0,
+        processionTotal: 0,
         atom: null,
         puzzle: null,
         puzzleIndex: 0,
@@ -274,6 +280,8 @@ export class LearningMachine {
       finished: false,
       processionIndex: this.router.processions.indexOf(this.#procession),
       processionName: this.#procession.name,
+      processionPosition: this.#procession.cursor,
+      processionTotal: this.#procession.totalLength,
       atom: this.#atom.ident,
       puzzle: this.puzzlePlan,
       puzzleIndex: this.#expander?.cursor ?? 0,
