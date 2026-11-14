@@ -219,8 +219,8 @@ function materializeCloze(
   );
 
   const children: ViewNode[] = [
-    { type: "heading", text: "选词填空", level: 2 },
-    { type: "cloze", tokens, bank, label: "原文", size: "md" },
+    // 不加“选词填空/原文”这类标题：题目形态与原文本身已经说清楚了。
+    { type: "cloze", tokens, bank, size: "md" },
   ];
   if (hint.trim().length > 0) children.push(hintReveal(hint));
   // 兜底 UX：当所有词都被挖空时，题干没有任何上下文，用户无法作答。

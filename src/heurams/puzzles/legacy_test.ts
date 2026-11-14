@@ -316,6 +316,10 @@ Deno.test("cloze: 按分隔符挖空并给出正确答案", () => {
   assertEquals(grading.rating, { correct: 4, wrong: 2 });
 
   const clozeNode = clozeNodeOf(result);
+  // 题面自身已经足够说明，不再生成“选词填空/原文”这类标题。
+  assertEquals(nodesOfType(result.draft.view, "heading").length, 0);
+  assertEquals(clozeNode.label, undefined);
+  assertEquals(clozeNode.size, "md");
   // 3 个词、min_denominator=2 → floor(3 / 2) = 1 个空
   assertEquals(clozeBlankCount(result), 1);
   assertEquals(Object.keys(grading.expected).length, 1);
@@ -435,7 +439,6 @@ Deno.test("cloze: data/needs/capabilities 完整", () => {
     "button",
     "cloze",
     "column",
-    "heading",
   ];
   assertEquals(instance.capabilities, expectedCapabilities);
 });
