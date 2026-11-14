@@ -115,6 +115,12 @@ export type ClozeViewNode = {
   tokens: ClozeToken[];
   label?: string;
   size?: "sm" | "md" | "lg";
+  /**
+   * 选词填空的候选词（已经包含正确答案与干扰词）。
+   *
+   * 可选：旧 IR 或 Lisp 自定义 cloze 没有词库时，前端回退到文本输入。
+   */
+  bank?: string[];
 };
 
 /** 选项 */
@@ -456,6 +462,16 @@ function assertViewNode(value: unknown, path: string): void {
         } else if (token["type"] === "blank") {
           requireString(token, "id", `${path}.tokens[${index}]`);
         } else throw new PuzzleError(`${path}.tokens[${index}].type 非法`);
+      }
+      if (value["bank"] !== undefined) {
+        if (!Array.isArray(value["bank"])) {
+          throw new PuzzleError(`${path}.bank 必须是字符串数组`);
+        }
+        for (const [index, word] of value["bank"].entries()) {
+          if (typeof word !== "string" || word.length === 0) {
+            throw new PuzzleError(`${path}.bank[${index}] 必须是非空字符串`);
+          }
+        }
       }
       break;
     }

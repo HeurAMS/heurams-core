@@ -198,14 +198,29 @@ function materializeCloze(
     expected[id] = word;
   }
 
+  // 选词填空：正确答案 + 从原文其它词里抽的干扰词，打乱后作为词库。
+  // 全挖空时没有其它词，词库就是原文所有词（仍然只能点击选择）。
+  const correctWords = Object.values(expected);
+  const distractors = words.filter((word, index) =>
+    !blankIndices.has(index) && !correctWords.includes(word)
+  );
+  const distractorCount = Math.min(
+    distractors.length,
+    Math.max(2, 6 - correctWords.length),
+  );
+  const bank = shuffleInPlace(
+    [
+      ...correctWords,
+      ...sampleIndices(distractors.length, distractorCount, random).map(
+        (index) => distractors[index],
+      ),
+    ],
+    random,
+  );
+
   const children: ViewNode[] = [
-    { type: "heading", text: "填空", level: 2 },
-    {
-      type: "text",
-      role: "muted",
-      text: `补全下面文字中的 ${numBlanks} 处空白。`,
-    },
-    { type: "cloze", tokens, label: "原文", size: "md" },
+    { type: "heading", text: "选词填空", level: 2 },
+    { type: "cloze", tokens, bank, label: "原文", size: "md" },
   ];
   if (hint.trim().length > 0) children.push(hintReveal(hint));
   // 兜底 UX：当所有词都被挖空时，题干没有任何上下文，用户无法作答。
