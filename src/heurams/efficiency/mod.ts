@@ -22,7 +22,7 @@ import {
   type Orbital,
 } from "../models/particles/mod.ts";
 import type { SelectableAtom } from "../machine/selection.ts";
-import { orbitalFromSchedule } from "../repo/assemble.ts";
+import { ensureAlgodataEntry, orbitalFromSchedule } from "../repo/assemble.ts";
 import { RepoError, type RepoSnapshot } from "../repo/types.ts";
 
 /** 轻量单元摘要：满足选材接口，同时保留算法状态读取入口。 */
@@ -43,6 +43,10 @@ export function summarizeRepo(
 ): AtomSummary[] {
   const algodataById = new Map<string, JsonObject>(snapshot.algodata);
   return snapshot.payload.map((unit) => {
+    // 摘要只是选材用的临时视图：不把 950 条新条目回填进快照。否则每次
+    // snapshot/持久化都会带上整包默认记录（~150KB），桥/SharedPreferences
+    // 每个动作都要传输、编码、写盘一次，移动端会出现可感延迟。
+    // 真正会被写入的是 materializeAtoms 实例化过的原子（见该函数）。
     const algodata = algodataById.get(unit.ident) ?? {};
     const electron = new Electron(unit.ident, algodata, {
       clock: options.clock,
@@ -92,7 +96,8 @@ export function materializeAtoms(
     if (unit === undefined) {
       throw new RepoError(`内容包中不存在单元: ${ident}`);
     }
-    const algodata = algodataById.get(ident) ?? {};
+    // 与 summarizeRepo 使用同一条回填路径：同一 ident 拿到同一个对象
+    const algodata = ensureAlgodataEntry(snapshot, algodataById, ident);
     return assembleAtom(
       {
         ident: unit.ident,

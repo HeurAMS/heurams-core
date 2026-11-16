@@ -13,6 +13,7 @@ import { assert, assertEquals } from "@std/assert";
 import "./main.ts";
 
 import type { JsonObject } from "../core/mod.ts";
+import { materialTextByteSize } from "../repo/materials.ts";
 import { encodeRepoSnapshot, sealRepoSnapshot } from "../repo/snapshot.ts";
 import {
   type AlgodataEntry,
@@ -23,6 +24,11 @@ import {
 interface Bridge {
   protocolVersion: number;
   version: string;
+  core: string;
+  encodeRepo(snapshotJson: string): string;
+  inspectRepo(repoJson: string): string;
+  materialIndex(repoJson: string): string;
+  materialText(repoJson: string, name: string): string;
   plan(
     repoJson: string,
     configJson?: string | null,
@@ -169,6 +175,252 @@ Deno.test("bridge: create → submit → snapshot → restore", () => {
   bridge.dispose(restoredHandle);
 });
 
+Deno.test("bridge: 空 algodata 快照 submit 后写回 algodata 并刷新 plan", () => {
+  const repoJson = sampleRepoJson();
+  const created = parse(
+    bridge.createSession(repoJson, CONFIG, null, null, "seed-p0"),
+  );
+  assertEquals(created["ok"], true);
+  const createdData = created["data"] as Record<string, unknown>;
+  const handle = createdData["handle"] as string;
+
+  const beforeState = createdData["state"] as Record<string, unknown>;
+  const beforePlan = beforeState["plan"] as Record<string, number | string>;
+  assertEquals(beforePlan["activatedItems"], 0);
+  assertEquals(beforePlan["freshItems"], 2);
+
+  const grading = (beforeState["instance"] as Record<string, unknown>)[
+    "grading"
+  ] as Record<string, unknown>;
+  const expected = grading["expected"] as Record<string, string>;
+  const submitted = parse(
+    bridge.submit(handle, JSON.stringify({ mode: "auto", values: expected })),
+  );
+  assertEquals(submitted["ok"], true);
+  const submittedData = submitted["data"] as Record<string, unknown>;
+
+  // submit 返回的 algodata 必须是真实内容（不是 "[]"），且包含本次原子
+  const fromSubmit = JSON.parse(
+    submittedData["algodata"] as string,
+  ) as AlgodataEntry[];
+  assert(Array.isArray(fromSubmit));
+  const submitEntry = fromSubmit.find(([ident]) => ident === "u/001");
+  assert(submitEntry !== undefined);
+  const submittedSm2 = submitEntry[1]["SM-2"] as Record<string, unknown>;
+  assert(submittedSm2 !== undefined);
+  // 答完题后原子被激活：写穿已落到快照 algodata（而非游离对象）
+  assertEquals(submittedSm2["is_activated"], 1);
+
+  // 同一 session 内 state.plan 必须随提交更新（P0+P1 同根）
+  const afterState = submittedData["state"] as Record<string, unknown>;
+  const afterPlan = afterState["plan"] as Record<string, number | string>;
+  assertEquals(afterPlan["activatedItems"], 1);
+  assertEquals(afterPlan["freshItems"], 1);
+
+  // snapshot 里的 algodata 同样包含该原子
+  const snapshot = parse(bridge.snapshot(handle))["data"] as Record<
+    string,
+    unknown
+  >;
+  const fromSnapshot = JSON.parse(
+    snapshot["algodata"] as string,
+  ) as AlgodataEntry[];
+  assert(fromSnapshot.some(([ident]) => ident === "u/001"));
+
+  // 把 snapshot 的 algodata 传回新的 createSession：plan 反映已激活状态
+  const restored = parse(
+    bridge.createSession(
+      repoJson,
+      CONFIG,
+      null,
+      snapshot["algodata"] as string,
+      "seed-p0",
+    ),
+  );
+  assertEquals(restored["ok"], true);
+  const restoredPlan = ((restored["data"] as Record<string, unknown>)[
+    "state"
+  ] as Record<string, unknown>)["plan"] as Record<string, number | string>;
+  assertEquals(restoredPlan["activatedItems"], 1);
+  assertEquals(restoredPlan["freshItems"], 1);
+
+  bridge.dispose(handle);
+  bridge.dispose(
+    (restored["data"] as Record<string, unknown>)["handle"] as string,
+  );
+});
+
+Deno.test("bridge: plan/overview 注入 algodata 后不重算 contentHash", () => {
+  // 合法形状但指纹错误的快照：decodeSnapshot 已关闭校验，注入 algodata 的
+  // 二次 assert 也必须关闭，否则 plan/overview 会因重算全量哈希而报错。
+  const value = JSON.parse(sampleRepoJson()) as Record<string, unknown>;
+  value["contentHash"] = "sha256:" + "0".repeat(64);
+  const repoJson = JSON.stringify(value);
+
+  const plan = parse(bridge.plan(repoJson, CONFIG, "[]"));
+  assertEquals(plan["ok"], true);
+  assertEquals(
+    (plan["data"] as Record<string, unknown>)["totalItems"],
+    2,
+  );
+
+  const overview = parse(bridge.overview(repoJson, CONFIG, "[]", 1));
+  assertEquals(overview["ok"], true);
+  const overviewData = overview["data"] as Record<string, unknown>;
+  assertEquals(
+    (overviewData["entries"] as unknown[]).length,
+    1,
+  );
+});
+
+Deno.test("bridge: core/version 标识与 encodeRepo 规范化往返", () => {
+  assertEquals(bridge.core, "heurams-core");
+  assertEquals(bridge.version, "0.1.0");
+  assertEquals(bridge.protocolVersion, 1);
+
+  const repoJson = sampleRepoJson();
+  const encoded = parse(bridge.encodeRepo(repoJson));
+  assertEquals(encoded["ok"], true);
+  const snapshotText = (encoded["data"] as Record<string, unknown>)[
+    "snapshot"
+  ] as string;
+  const snapshot = JSON.parse(snapshotText) as Record<string, unknown>;
+  assertEquals(snapshot["formatVersion"], REPO_FORMAT_VERSION);
+  assertEquals(snapshot["contentHash"], JSON.parse(repoJson).contentHash);
+
+  // 已是规范化文本 → 再编码字节完全一致（幂等）
+  const again = parse(bridge.encodeRepo(snapshotText));
+  assertEquals(again["ok"], true);
+  assertEquals(
+    (again["data"] as Record<string, unknown>)["snapshot"],
+    snapshotText,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// inspectRepo：内容包安装前的只读校验（强制重算 contentHash）
+// ---------------------------------------------------------------------------
+
+const REPO_PACKAGE_SNAPSHOT = new URL(
+  "../../../build/packages/cngk-t-0.1.0-6eda5a6c69e8/repo.snapshot.json",
+  import.meta.url,
+);
+
+function hasRepoPackageSnapshot(): boolean {
+  try {
+    return Deno.statSync(REPO_PACKAGE_SNAPSHOT).isFile;
+  } catch {
+    return false;
+  }
+}
+
+Deno.test("bridge: inspectRepo 校验合成快照并回显元信息", () => {
+  const repoJson = sampleRepoJson();
+  const expected = JSON.parse(repoJson) as Record<string, unknown>;
+  const response = bridge.inspectRepo(repoJson);
+  assertEquals(JSON.parse(response), {
+    ok: true,
+    data: {
+      contentHash: expected["contentHash"],
+      formatVersion: REPO_FORMAT_VERSION,
+      package: "bridge-test",
+      version: "1.0.0",
+      title: "bridge test",
+      author: null,
+      desc: null,
+      entryCount: 2,
+      puzzleCount: 1,
+      materialCount: 0,
+      refCount: 0,
+    },
+  });
+  // 输出必须能被 JSON.parse 后原样重编码（不能有 Infinity/NaN 字面量）
+  assert(!response.includes("Infinity"));
+  assert(!response.includes("NaN"));
+  assertEquals(JSON.stringify(JSON.parse(response)), response);
+});
+
+Deno.test("bridge: inspectRepo 内容篡改但保留旧 contentHash → BAD_REPO", () => {
+  const snapshot = JSON.parse(sampleRepoJson()) as Record<string, unknown>;
+  const payload = snapshot["payload"] as Array<Record<string, unknown>>;
+  (payload[0]["data"] as Record<string, unknown>)["answer"] = "tampered";
+  const response = parse(bridge.inspectRepo(JSON.stringify(snapshot)));
+  assertEquals(response["ok"], false);
+  assertEquals(
+    (response["error"] as Record<string, unknown>)["code"],
+    "BAD_REPO",
+  );
+});
+
+Deno.test("bridge: inspectRepo 非法 manifest / 非对象快照 → BAD_REPO", () => {
+  // manifest 缺 package（指纹本身合法，走的是 manifest.package 校验）
+  const noPackage = decoder.decode(encodeRepoSnapshot(sealRepoSnapshot({
+    formatVersion: REPO_FORMAT_VERSION,
+    manifest: { format_version: REPO_FORMAT_VERSION },
+    typedef: { common: { delimiter: "/" } },
+    schedule: { schedule: [], routes: {} },
+    payload: [{ ident: "u/001", data: { content: "alpha" } }],
+    puzzles: [],
+    algodata: [],
+  })));
+  const noPackageResponse = parse(bridge.inspectRepo(noPackage));
+  assertEquals(noPackageResponse["ok"], false);
+  assertEquals(
+    (noPackageResponse["error"] as Record<string, unknown>)["code"],
+    "BAD_REPO",
+  );
+
+  const emptyPackage = JSON.parse(noPackage) as Record<string, unknown>;
+  (emptyPackage["manifest"] as Record<string, unknown>)["package"] = "";
+
+  for (
+    const repoJson of [
+      "{}",
+      "null",
+      '"not a snapshot"',
+      "not json at all",
+      JSON.stringify(emptyPackage),
+    ]
+  ) {
+    const response = parse(bridge.inspectRepo(repoJson));
+    assertEquals(response["ok"], false, `输入应被拒绝: ${repoJson}`);
+    assertEquals(
+      (response["error"] as Record<string, unknown>)["code"],
+      "BAD_REPO",
+    );
+  }
+});
+
+Deno.test({
+  name: "bridge: inspectRepo 校验真实内容包快照",
+  ignore: !hasRepoPackageSnapshot(),
+  fn() {
+    const repoJson = Deno.readTextFileSync(REPO_PACKAGE_SNAPSHOT);
+    const response = bridge.inspectRepo(repoJson);
+    const parsed = parse(response);
+    assertEquals(parsed["ok"], true);
+    const data = parsed["data"] as Record<string, unknown>;
+    assertEquals(data["formatVersion"], REPO_FORMAT_VERSION);
+    assertEquals(data["package"], "cngk-t");
+    assertEquals(data["version"], null);
+    assertEquals(data["title"], "高考必背古诗文-筛选");
+    assertEquals(data["author"], "__heurams__");
+    assertEquals(data["desc"], "高考古诗文 60 篇");
+    assertEquals(data["entryCount"], 950);
+    assertEquals(data["puzzleCount"], 0);
+    assertEquals(data["materialCount"], 0);
+    assertEquals(data["refCount"], 0);
+    assertEquals(
+      data["contentHash"],
+      "sha256:6eda5a6c69e83e6cc1ff3b47bdead1943b59bba1a821860d52cb3e84b7b9fcc0",
+    );
+    // 输出保持 JSON 可解析且无特殊数值字面量
+    assert(!response.includes("Infinity"));
+    assert(!response.includes("NaN"));
+    assertEquals(JSON.stringify(JSON.parse(response)), response);
+  },
+});
+
 Deno.test("bridge: 错误统一为 envelope", () => {
   const badConfig = parse(
     bridge.createSession(sampleRepoJson(), "{bad json"),
@@ -195,6 +447,300 @@ Deno.test("bridge: reset 保持 handle 可用", () => {
   bridge.dispose(handle);
   const after = parse(bridge.state(handle));
   assertEquals(after["ok"], false);
+});
+
+// ---------------------------------------------------------------------------
+// 附带资料（materials）
+// ---------------------------------------------------------------------------
+
+/** 带 materials 与各种 ref 写法的仓库（u/003 没有 ref） */
+function materialRepoJson(): string {
+  const snapshot = sealRepoSnapshot({
+    formatVersion: REPO_FORMAT_VERSION,
+    manifest: {
+      format_version: REPO_FORMAT_VERSION,
+      package: "bridge-materials-test",
+      version: "1.0.0",
+      title: "bridge materials test",
+    },
+    typedef: {
+      common: { delimiter: "/", puzzles: { Typer: "typing" } },
+    },
+    schedule: {
+      schedule: ["recognition"],
+      routes: { recognition: [["Typer", 1]] },
+    },
+    payload: [
+      {
+        ident: "u/001",
+        data: {
+          title: "默写",
+          prompt: "输入 hello",
+          answer: "hello",
+          ref: "[1:1~1:2]@教材.txt",
+        },
+      },
+      {
+        ident: "u/002",
+        data: {
+          title: "默写",
+          prompt: "输入 world",
+          answer: "world",
+          ref: {
+            material: "笔记.md",
+            ranges: ["2:1~2:2"],
+            meta: { label: "重点" },
+          },
+        },
+      },
+      {
+        ident: "u/003",
+        data: { title: "默写", prompt: "无引用", answer: "plain" },
+      },
+    ],
+    puzzles: [{
+      name: "typing",
+      source:
+        '(puzzle (column (heading (get payload "title") 1) (text (get payload "prompt") \'secondary) (input "answer" "你的答案") (actions (button "submit" "提交"))) (auto-grade (dict "answer" (get payload "answer")) 4 2))',
+    }],
+    algodata: [],
+    materials: {
+      "教材.txt": { mime: "text/plain", text: "第一行\n第二行\n第三行" },
+      "笔记.md": {
+        mime: "text/markdown",
+        text: "# 标题\n正文内容",
+        meta: { lang: "zh" },
+      },
+    },
+  });
+  return decoder.decode(encodeRepoSnapshot(snapshot));
+}
+
+Deno.test("bridge: materialIndex 返回材料与有效 refs", () => {
+  const raw = bridge.materialIndex(materialRepoJson());
+  const response = parse(raw);
+  assertEquals(response["ok"], true);
+  const data = response["data"] as Record<string, unknown>;
+
+  assertEquals(data["materials"], [
+    {
+      name: "教材.txt",
+      mime: "text/plain",
+      size: materialTextByteSize("第一行\n第二行\n第三行"),
+    },
+    {
+      name: "笔记.md",
+      mime: "text/markdown",
+      size: materialTextByteSize("# 标题\n正文内容"),
+      meta: { lang: "zh" },
+    },
+  ]);
+
+  const units = data["units"] as Array<Record<string, unknown>>;
+  assertEquals(units.map((unit) => unit["ident"]), ["u/001", "u/002"]);
+  const firstRefs = units[0]["refs"] as Array<Record<string, unknown>>;
+  assertEquals(firstRefs[0]["material"], "教材.txt");
+  assertEquals((firstRefs[0]["ranges"] as unknown[])[0], {
+    start: { line: 1, column: 1 },
+    end: { line: 1, column: 2 },
+    startOffset: 0,
+    endOffset: 1,
+  });
+  const secondRefs = units[1]["refs"] as Array<Record<string, unknown>>;
+  assertEquals(secondRefs[0]["meta"], { label: "重点" });
+  assertEquals(data["warnings"], []);
+
+  // 输出必须是普通 JSON（Dart 直接 parse）
+  assert(!raw.includes("Infinity"));
+  assert(!raw.includes("NaN"));
+  assertEquals(JSON.stringify(JSON.parse(raw)), raw);
+});
+
+Deno.test("bridge: materialIndex 跳过坏 ref 并给出 warnings", () => {
+  const snapshot = sealRepoSnapshot({
+    formatVersion: REPO_FORMAT_VERSION,
+    manifest: { format_version: REPO_FORMAT_VERSION, package: "bad-refs" },
+    typedef: { common: { delimiter: "/" } },
+    schedule: { schedule: [], routes: {} },
+    payload: [
+      {
+        ident: "u/001",
+        data: { content: "越界", ref: "[99:1~99:2]@教材.txt" },
+      },
+      {
+        ident: "u/002",
+        data: { content: "缺材料", ref: "[1:1~1:2]@缺失.txt" },
+      },
+      {
+        ident: "u/003",
+        data: { content: "合法", ref: "[1:1~1:2]@教材.txt" },
+      },
+      { ident: "u/004", data: { content: "形状非法", ref: 42 } },
+    ],
+    puzzles: [],
+    algodata: [],
+    materials: {
+      "教材.txt": { mime: "text/plain", text: "第一行\n第二行" },
+    },
+  });
+  const repoJson = decoder.decode(encodeRepoSnapshot(snapshot));
+
+  const response = parse(bridge.materialIndex(repoJson));
+  assertEquals(response["ok"], true);
+  const data = response["data"] as Record<string, unknown>;
+  assertEquals(
+    (data["units"] as Array<Record<string, unknown>>).map((unit) =>
+      unit["ident"]
+    ),
+    ["u/003"],
+  );
+  const warnings = data["warnings"] as string[];
+  assertEquals(warnings.length, 3);
+  assert(warnings[0].startsWith("unit u/001"));
+  assert(warnings[1].startsWith("unit u/002"));
+  assert(warnings[2].startsWith("unit u/004"));
+
+  // 坏 ref 也不影响会话创建（运行时容错）
+  const created = parse(bridge.createSession(repoJson, CONFIG));
+  assertEquals(created["ok"], true);
+  bridge.dispose(
+    (created["data"] as Record<string, unknown>)["handle"] as string,
+  );
+});
+
+Deno.test("bridge: materialText 返回全文/meta，错误走 BAD_REPO", () => {
+  const repoJson = materialRepoJson();
+  const text = parse(bridge.materialText(repoJson, "教材.txt"));
+  assertEquals(text["ok"], true);
+  assertEquals(text["data"], {
+    name: "教材.txt",
+    mime: "text/plain",
+    text: "第一行\n第二行\n第三行",
+  });
+
+  const withMeta = parse(bridge.materialText(repoJson, "笔记.md"));
+  assertEquals(withMeta["data"], {
+    name: "笔记.md",
+    mime: "text/markdown",
+    text: "# 标题\n正文内容",
+    meta: { lang: "zh" },
+  });
+
+  for (
+    const [repo, name] of [
+      [repoJson, "缺失.txt"],
+      [repoJson, ""],
+      ["{}", "教材.txt"],
+    ] as const
+  ) {
+    const response = parse(bridge.materialText(repo, name));
+    assertEquals(response["ok"], false, "应失败: " + name);
+    assertEquals(
+      (response["error"] as Record<string, unknown>)["code"],
+      "BAD_REPO",
+    );
+  }
+});
+
+Deno.test("bridge: state.materials 返回当前原子 refs（无则空数组）", () => {
+  const repoJson = materialRepoJson();
+  const created = parse(
+    bridge.createSession(repoJson, CONFIG, null, null, "s"),
+  );
+  const data = created["data"] as Record<string, unknown>;
+  const handle = data["handle"] as string;
+  const state = data["state"] as Record<string, unknown>;
+  const materials = state["materials"] as Array<Record<string, unknown>>;
+  assert(Array.isArray(materials));
+  assertEquals(materials.length, 1);
+  assertEquals(materials[0]["material"], "教材.txt");
+  assertEquals(
+    (materials[0]["ranges"] as Array<Record<string, unknown>>)[0]["start"],
+    { line: 1, column: 1 },
+  );
+
+  // state 接口同样带 materials
+  const latest = parse(bridge.state(handle))["data"] as Record<string, unknown>;
+  assertEquals(latest["materials"], materials);
+  bridge.dispose(handle);
+
+  // 没有 materials 的仓库：state.materials 为 []
+  const plain = parse(
+    bridge.createSession(sampleRepoJson(), CONFIG, null, null, "s"),
+  );
+  const plainState = (plain["data"] as Record<string, unknown>)[
+    "state"
+  ] as Record<string, unknown>;
+  assertEquals(plainState["materials"], []);
+  bridge.dispose(
+    (plain["data"] as Record<string, unknown>)["handle"] as string,
+  );
+});
+
+Deno.test("bridge: inspectRepo 统计 materialCount/refCount 并严格校验 ref", () => {
+  const repoJson = materialRepoJson();
+  const response = parse(bridge.inspectRepo(repoJson));
+  assertEquals(response["ok"], true);
+  const data = response["data"] as Record<string, unknown>;
+  assertEquals(data["materialCount"], 2);
+  assertEquals(data["refCount"], 2);
+  assertEquals(data["entryCount"], 3);
+
+  // 坏 ref（越界）→ BAD_REPO
+  const outOfRange = JSON.parse(repoJson) as Record<string, unknown>;
+  const payload = outOfRange["payload"] as Array<Record<string, unknown>>;
+  (payload[0]["data"] as Record<string, unknown>)["ref"] =
+    "[99:1~99:2]@教材.txt";
+  const outOfRangeResponse = parse(
+    bridge.inspectRepo(JSON.stringify(outOfRange)),
+  );
+  assertEquals(outOfRangeResponse["ok"], false);
+  assertEquals(
+    (outOfRangeResponse["error"] as Record<string, unknown>)["code"],
+    "BAD_REPO",
+  );
+
+  // 缺材料 → BAD_REPO
+  const missing = JSON.parse(repoJson) as Record<string, unknown>;
+  const missingPayload = missing["payload"] as Array<Record<string, unknown>>;
+  (missingPayload[0]["data"] as Record<string, unknown>)["ref"] =
+    "[1:1~1:2]@缺失.txt";
+  assertEquals(parse(bridge.inspectRepo(JSON.stringify(missing)))["ok"], false);
+
+  // 超大材料 → BAD_REPO（materials 结构校验先于 contentHash）
+  const huge = JSON.parse(repoJson) as Record<string, unknown>;
+  const materials = huge["materials"] as Record<
+    string,
+    Record<string, unknown>
+  >;
+  materials["教材.txt"]["text"] = "a".repeat(2 * 1024 * 1024 + 1);
+  const hugeResponse = parse(bridge.inspectRepo(JSON.stringify(huge)));
+  assertEquals(hugeResponse["ok"], false);
+  assertEquals(
+    (hugeResponse["error"] as Record<string, unknown>)["code"],
+    "BAD_REPO",
+  );
+});
+
+Deno.test({
+  name: "bridge: materialIndex 兼容无 materials 的真实内容包",
+  ignore: !hasRepoPackageSnapshot(),
+  fn() {
+    const repoJson = Deno.readTextFileSync(REPO_PACKAGE_SNAPSHOT);
+    const response = parse(bridge.materialIndex(repoJson));
+    assertEquals(response["ok"], true);
+    assertEquals(response["data"], {
+      materials: [],
+      units: [],
+      warnings: [],
+    });
+    const text = parse(bridge.materialText(repoJson, "教材.txt"));
+    assertEquals(text["ok"], false);
+    assertEquals(
+      (text["error"] as Record<string, unknown>)["code"],
+      "BAD_REPO",
+    );
+  },
 });
 
 // ---------------------------------------------------------------------------

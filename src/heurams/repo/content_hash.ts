@@ -2,7 +2,8 @@
  * 仓库内容指纹（contentHash）
  *
  * `contentHash` 只覆盖**内容与策略**：manifest / typedef / schedule / payload / puzzles，
- * **不含 algodata**（用户状态每次学习都会变，不能算进仓库身份）。
+ * 以及**非空**的 materials（附带资料）；**不含 algodata**（用户状态每次学习
+ * 都会变，不能算进仓库身份）。老内容包没有 materials 字段，指纹保持不变。
  *
  * 目的：会话快照里记录这个指纹，恢复时核对"仓库内容没变"，避免用户在学习中途
  * 换了一份仓库却继续套旧进度。
@@ -35,6 +36,11 @@ export function computeRepoContentHash(content: RepoContent): string {
     payload: content.payload,
     puzzles: content.puzzles,
   };
+  const materials = content.materials;
+  // 只在非空时纳入：老快照（无 materials）的指纹必须保持不变
+  if (materials !== undefined && Object.keys(materials).length > 0) {
+    canonical["materials"] = materials;
+  }
   return CONTENT_HASH_PREFIX + sha256Hex(
     new TextEncoder().encode(canonicalEncode(canonical)),
   );

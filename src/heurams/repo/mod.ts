@@ -7,6 +7,7 @@
  */
 
 export * from "./types.ts";
+export * from "./materials.ts";
 export * from "./paths.ts";
 export * from "./snapshot.ts";
 export * from "./content_hash.ts";

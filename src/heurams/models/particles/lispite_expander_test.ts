@@ -280,3 +280,36 @@ Deno.test("展开器: 复用单个解释器实例，每次求值重绑环境", (
   assertEquals(expander("lisp:(define payload 0)", first), 0);
   assertEquals(expander('lisp:(get payload "name")', first), "甲");
 });
+
+Deno.test("展开器: define 不跨模板泄漏", () => {
+  const expander = createLispiteExpander();
+  const environment = makeEnvironment();
+
+  assertEquals(
+    expander("lisp:(begin (define helper 41) (+ helper 1))", environment),
+    42,
+  );
+  // 下一个模板看不到上一个模板的 define（旧实现会返回 41）
+  const leak = assertThrows(
+    () => expander("lisp:helper", environment),
+    ParticleError,
+  );
+  assertStringIncludes(leak.message, "未绑定");
+  // 正常模板不受影响
+  assertEquals(expander("lisp:(+ 2 3)", environment), 5);
+});
+
+Deno.test("展开器: set! 改写内置过程不污染后续求值", () => {
+  const expander = createLispiteExpander();
+  const environment = makeEnvironment();
+
+  assertEquals(expander("lisp:(begin (set! car 1) car)", environment), 1);
+  // 旧实现会把 car 永久改成 1，这里必须是干净的内置 car
+  assertEquals(expander("lisp:(car (list 1 2))", environment), 1);
+  assertEquals(expander("lisp:(procedure? car)", environment), true);
+  // 同一模板内的 set! 仍然生效（隔离的是跨模板，不是模板内部）
+  assertEquals(
+    expander("lisp:(begin (define local 1) (set! local 2) local)", environment),
+    2,
+  );
+});

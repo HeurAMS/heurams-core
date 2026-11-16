@@ -10,11 +10,7 @@
 
 import type { JsonObject } from "../core/mod.ts";
 import { loadLearningConfigFile } from "../config/deno.ts";
-import {
-  createLearningConfig,
-  type LearningConfig,
-  mergeLearningConfig,
-} from "../config/mod.ts";
+import { createLearningConfig, type LearningConfig } from "../config/mod.ts";
 
 /** cngk 的谜题默认值（来自经典 config 的 interface.puzzles） */
 export const CNGK_PUZZLE_DEFAULTS: JsonObject = {
@@ -33,13 +29,14 @@ export const DEFAULT_DEMO_CONFIG: LearningConfig = createLearningConfig({
  * 加载 demo 配置
  *
  * - 无配置文件 → {@link DEFAULT_DEMO_CONFIG}；
- * - 有配置文件 → 与 demo 默认值合并（配置文件优先，puzzleDefaults 深合并），
- *   这样只写 `algorithm = "NSP-0"` 的配置也不会丢掉 cngk 的 puzzle 默认值。
+ * - 有配置文件 → 以 {@link DEFAULT_DEMO_CONFIG} 为缺省值严格解析：
+ *   `scheduledNew` 等字段缺失时保留 demo 默认值（不会从 5 变回全局默认 35），
+ *   `puzzleDefaults` 深合并，这样只写 `algorithm = "NSP-0"` 的配置也不会丢掉
+ *   cngk 的 puzzle 默认值。
  */
 export async function loadDemoConfig(
   path?: string,
 ): Promise<LearningConfig> {
   if (path === undefined) return DEFAULT_DEMO_CONFIG;
-  const explicit = await loadLearningConfigFile(path);
-  return mergeLearningConfig(DEFAULT_DEMO_CONFIG, explicit);
+  return await loadLearningConfigFile(path, { base: DEFAULT_DEMO_CONFIG });
 }

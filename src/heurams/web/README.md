@@ -43,11 +43,12 @@ gitignore）。生产/部署时可只分发这三个静态文件 + 服务端。
 
 ## API
 
-| 方法 | 路径               | 说明                                                       |
-| ---- | ------------------ | ---------------------------------------------------------- |
-| GET  | `/api/state`       | 当前 `WebPuzzleState`（`instance: PuzzleInstance           |
-| POST | `/api/interaction` | body 直接是 `PuzzleInteraction`；返回 `{ outcome, state }` |
-| POST | `/api/reset`       | 重置当前轮，返回新 `WebPuzzleState`                        |
+| 方法 | 路径               | 说明                                                        |
+| ---- | ------------------ | ----------------------------------------------------------- |
+| GET  | `/api/state`       | 当前 `WebPuzzleState`（`instance: PuzzleInstance \| null`） |
+| POST | `/api/interaction` | body 直接是 `PuzzleInteraction`；返回 `{ outcome, state }`  |
+| POST | `/api/reset`       | 重置当前轮，返回新 `WebPuzzleState`                         |
+| POST | `/api/debug/rate`  | 调试：绕过题面直接上报 rating（0-5）；生产部署应关闭/删除   |
 
 浏览器端不会看到 algodata/仓库内容，只拿 IR 与权威 `PuzzleOutcome`；rating 由
 core 的 `gradePuzzle` 决定（open question 的 IR
@@ -82,16 +83,21 @@ core 的 `gradePuzzle` 决定（open question 的 IR
 
 ## 已验证
 
-- 真实 Chromium（headless + CDP）：从 **分发内容包** 启动服务，showcase 跑完
-  recognition → cloze → mcq → 完成页 → 重置，无页面异常；
-- 另用真实 cngk `--repo build/repo-cngk --limit 3` 跑过真实 cloze/recognition；
-- `deno test .` 覆盖 `renderer_test.ts`（21 个纯逻辑测试）。
+- `deno test .` 覆盖 `renderer_test.ts`（21 个纯逻辑测试，只测 `model.ts`）；
+- 人工验证：真实 cngk `--repo build/repo-cngk --limit 3` 跑过真实
+  cloze/recognition；从分发内容包启动时 showcase 可跑完 recognition → cloze →
+  mcq → 完成页 → 重置。
+- **注意**：仓库里没有浏览器自动化脚本；历史记录中的 Chromium（headless + CDP）
+  验证是人工执行的，改动 `renderer.ts` / `app.ts` 后没有回归测试兜底。
+  `main_test.ts` 只覆盖 `server.ts` 的 HTTP 层（6 个测试）。
 
 ## 已知边界
 
 - recognition 的 IR 没有 submit 按钮，因此 Web 端"点 0–5 即提交"；TUI 同样语义。
-- cngk 的 cloze 默认
-  `min_denominator = " 1"`：所有词都可能被挖空，页面会只剩一排空输入
-  （经典行为）；想展示上下文需要调整谜题配置或物化侧保留部分 text token。
+- cngk 的 cloze 当前 demo 默认 `min_denominator = " 2"`（至少保留约一半词
+  作为上下文）；若配置成经典旧值 `" 1"`，所有词都可能被挖空，页面会只剩一排
+  空输入。
+- 参考渲染器（Web/lite）**不渲染 `cloze.bank` 词库**：带词库的 cloze 会退化为
+  文本输入。KiriMemo 已实现词库点选；跨端 conformance 仍是 TODO。
 - 仅参考实现：生产前端（WebKit/移动端）应共享 Protocol + IR conformance 测试集，
   再各自实现 platform-native 组件。

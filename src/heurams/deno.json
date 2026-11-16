@@ -9,6 +9,7 @@
     "web:build": "deno run --allow-read --allow-write --allow-run web/build.ts",
     "web:demo": "deno task web:build && deno run --allow-read --allow-write --allow-net main.ts",
     "repo:pack": "deno run --allow-read --allow-write repo/pack_cli.ts",
+    "repo": "deno run --allow-read --allow-write --allow-net repo/cli.ts",
     "check": "deno check .",
     "lint": "deno lint .",
     "fmt:check": "deno fmt --check .",

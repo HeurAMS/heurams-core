@@ -7,6 +7,7 @@
  * @module
  */
 
+import { chargeStep } from "./budget.ts";
 import type { Environment } from "./environment.ts";
 import { LispiteError } from "./errors.ts";
 import { parseNumber } from "./reader.ts";
@@ -402,20 +403,24 @@ export function installBuiltins(environment: Environment): void {
     ),
   );
   define(
-    createNativeProcedure(
-      "append",
-      0,
-      UNBOUNDED,
-      (args) => args.flatMap((value, index) => listArg("append", value, index)),
-    ),
+    createNativeProcedure("append", 0, UNBOUNDED, (args) => {
+      const result: LispiteValue[] = [];
+      for (const [index, value] of args.entries()) {
+        for (const item of listArg("append", value, index)) {
+          // 按输出规模计步：避免一次 append 巨表绕过步数预算
+          chargeStep();
+          result.push(item);
+        }
+      }
+      return result;
+    }),
   );
   define(
-    createNativeProcedure(
-      "reverse",
-      1,
-      1,
-      (args) => [...listArg("reverse", args[0], 0)].reverse(),
-    ),
+    createNativeProcedure("reverse", 1, 1, (args) => {
+      const list = listArg("reverse", args[0], 0);
+      for (let index = 0; index < list.length; index += 1) chargeStep();
+      return [...list].reverse();
+    }),
   );
   define(
     createNativeProcedure("list-ref", 2, 2, (args) => {
@@ -434,8 +439,14 @@ export function installBuiltins(environment: Environment): void {
       "member?",
       2,
       2,
-      (args) =>
-        listArg("member?", args[1], 1).some((item) => isEqual(item, args[0])),
+      (args) => {
+        const list = listArg("member?", args[1], 1);
+        for (const item of list) {
+          chargeStep();
+          if (isEqual(item, args[0])) return true;
+        }
+        return false;
+      },
     ),
   );
 
@@ -445,6 +456,8 @@ export function installBuiltins(environment: Environment): void {
       const [procedure, lists, count] = collectLists("map", args);
       const result: LispiteValue[] = [];
       for (let index = 0; index < count; index += 1) {
+        // 按迭代次数计步：大表 map 不能只靠过程体里的求值步数兜底
+        chargeStep();
         result.push(context.apply(procedure, lists.map((list) => list[index])));
       }
       return result;
@@ -452,27 +465,29 @@ export function installBuiltins(environment: Environment): void {
   );
   define(
     createNativeProcedure("filter", 2, 2, (args, context) => {
-      return listArg("filter", args[1], 1).filter((item) =>
-        isTruthy(context.apply(args[0], [item]))
-      );
+      const result: LispiteValue[] = [];
+      for (const item of listArg("filter", args[1], 1)) {
+        chargeStep();
+        if (isTruthy(context.apply(args[0], [item]))) result.push(item);
+      }
+      return result;
     }),
   );
   define(
-    createNativeProcedure(
-      "reduce",
-      3,
-      3,
-      (args, context) =>
-        listArg("reduce", args[2], 2).reduce(
-          (accumulator, item) => context.apply(args[0], [accumulator, item]),
-          args[1],
-        ),
-    ),
+    createNativeProcedure("reduce", 3, 3, (args, context) => {
+      let accumulator = args[1];
+      for (const item of listArg("reduce", args[2], 2)) {
+        chargeStep();
+        accumulator = context.apply(args[0], [accumulator, item]);
+      }
+      return accumulator;
+    }),
   );
   define(
     createNativeProcedure("for-each", 2, UNBOUNDED, (args, context) => {
       const [procedure, lists, count] = collectLists("for-each", args);
       for (let index = 0; index < count; index += 1) {
+        chargeStep();
         context.apply(procedure, lists.map((list) => list[index]));
       }
       return NIL;
@@ -496,9 +511,16 @@ export function installBuiltins(environment: Environment): void {
       if (step === 0) throw new LispiteError("range 的步长不能为 0");
       const result: LispiteValue[] = [];
       if (step > 0) {
-        for (let value = start; value < end; value += step) result.push(value);
+        for (let value = start; value < end; value += step) {
+          // 按元素数计步：range 一次可分配任意长的表，必须能被预算拦住
+          chargeStep();
+          result.push(value);
+        }
       } else {
-        for (let value = start; value > end; value += step) result.push(value);
+        for (let value = start; value > end; value += step) {
+          chargeStep();
+          result.push(value);
+        }
       }
       return result;
     }),
@@ -546,20 +568,34 @@ export function installBuiltins(environment: Environment): void {
     createNativeProcedure("string-split", 2, 2, (args) => {
       const text = stringArg("string-split", args[0], 0);
       const separator = stringArg("string-split", args[1], 1);
-      if (separator === "") return [...text];
+      if (separator === "") {
+        // 按字符数计步（先计步再建表，避免一次性分配后才发现超预算）
+        for (let index = 0; index < text.length; index += 1) chargeStep();
+        return [...text];
+      }
+      // 先数分隔符（不分配结果表），按结果元素数计步后再 split
+      let parts = 1;
+      let cursor = text.indexOf(separator);
+      while (cursor !== -1) {
+        parts += 1;
+        cursor = text.indexOf(separator, cursor + separator.length);
+      }
+      for (let index = 0; index < parts; index += 1) chargeStep();
       return text.split(separator);
     }),
   );
   define(
-    createNativeProcedure(
-      "string-join",
-      2,
-      2,
-      (args) =>
-        listArg("string-join", args[0], 0)
-          .map((value, index) => stringArg("string-join", value, index))
-          .join(stringArg("string-join", args[1], 1)),
-    ),
+    createNativeProcedure("string-join", 2, 2, (args) => {
+      const separator = stringArg("string-join", args[1], 1);
+      const pieces: string[] = [];
+      for (
+        const [index, value] of listArg("string-join", args[0], 0).entries()
+      ) {
+        chargeStep();
+        pieces.push(stringArg("string-join", value, index));
+      }
+      return pieces.join(separator);
+    }),
   );
   define(
     createNativeProcedure(
@@ -579,12 +615,19 @@ export function installBuiltins(environment: Environment): void {
   );
   define(
     createNativeProcedure("string-replace", 3, 3, (args) => {
+      const text = stringArg("string-replace", args[0], 0);
       const from = stringArg("string-replace", args[1], 1);
-      if (from === "") return stringArg("string-replace", args[0], 0);
-      return stringArg("string-replace", args[0], 0).replaceAll(
-        from,
-        stringArg("string-replace", args[2], 2),
-      );
+      const to = stringArg("string-replace", args[2], 2);
+      if (from === "") return text;
+      // 先数匹配次数（非重叠，与 replaceAll 语义一致），按替换次数计步
+      let matches = 0;
+      let cursor = text.indexOf(from);
+      while (cursor !== -1) {
+        matches += 1;
+        cursor = text.indexOf(from, cursor + from.length);
+      }
+      for (let index = 0; index < matches; index += 1) chargeStep();
+      return text.replaceAll(from, to);
     }),
   );
   define(
@@ -656,20 +699,18 @@ export function installBuiltins(environment: Environment): void {
     ),
   );
   define(
-    createNativeProcedure(
-      "keys",
-      1,
-      1,
-      (args) => Object.keys(dictArg("keys", args[0], 0)),
-    ),
+    createNativeProcedure("keys", 1, 1, (args) => {
+      const keys = Object.keys(dictArg("keys", args[0], 0));
+      for (let index = 0; index < keys.length; index += 1) chargeStep();
+      return keys;
+    }),
   );
   define(
-    createNativeProcedure(
-      "values",
-      1,
-      1,
-      (args) => Object.values(dictArg("values", args[0], 0)),
-    ),
+    createNativeProcedure("values", 1, 1, (args) => {
+      const values = Object.values(dictArg("values", args[0], 0));
+      for (let index = 0; index < values.length; index += 1) chargeStep();
+      return values;
+    }),
   );
   define(
     createNativeProcedure("assoc", 3, 3, (args) => ({

@@ -13,6 +13,7 @@ import {
   type JsonValue,
 } from "../core/mod.ts";
 import { computeRepoContentHash, isContentHash } from "./content_hash.ts";
+import { validateMaterialsMap } from "./materials.ts";
 import {
   type AlgodataEntry,
   REPO_FORMAT_VERSION,
@@ -100,6 +101,18 @@ export function assertRepoSnapshot(
     puzzleNames.add(name);
   });
 
+  const materials = value["materials"];
+  if (materials !== undefined) {
+    try {
+      validateMaterialsMap(materials);
+    } catch (error) {
+      throw new RepoError(
+        "RepoSnapshot.materials 非法: " + errorMessage(error),
+        { cause: error },
+      );
+    }
+  }
+
   const algodataIdents = new Set<string>();
   algodata.forEach((entry, index) => {
     if (!Array.isArray(entry) || entry.length !== 2) {
@@ -140,10 +153,34 @@ export function assertRepoSnapshot(
  * 加载器（classic/v2）构造完内容后统一走这里；校验也在内部完成。
  */
 export function sealRepoSnapshot(base: RepoSnapshotContent): RepoSnapshot {
-  const contentHash = computeRepoContentHash(base);
-  const snapshot: RepoSnapshot = { ...base, contentHash };
+  const normalized = normalizeSnapshotContent(base);
+  const contentHash = computeRepoContentHash(normalized);
+  const snapshot: RepoSnapshot = { ...normalized, contentHash };
   assertRepoSnapshot(snapshot);
   return snapshot;
+}
+
+/**
+ * 规范化待盖指纹的内容：空 materials 视同"没有材料"
+ *
+ * 这样老内容包（无 materials 字段）与显式传空 map 的输入得到同一个快照形状
+ * 和同一个 contentHash，不会因为多一个空对象而改指纹。
+ */
+function normalizeSnapshotContent(
+  base: RepoSnapshotContent,
+): RepoSnapshotContent {
+  const materials = base.materials;
+  if (materials === undefined || Object.keys(materials).length > 0) {
+    return base;
+  }
+  const normalized: RepoSnapshotContent = { ...base };
+  delete normalized.materials;
+  return normalized;
+}
+
+/** 取错误信息文本（统一断言层的 cause 包装） */
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** 把快照编码成字节（纯内存，无 fs） */

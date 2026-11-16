@@ -63,6 +63,8 @@ async function main(args: readonly string[]): Promise<number> {
 function fileSizeKey(name: string): string {
   if (name.endsWith(".toml")) return name.slice(0, -".toml".length);
   if (name === "repo.snapshot.json") return "snapshot";
+  if (name.startsWith("materials/")) return "materials";
+  if (name.startsWith("puzzles/")) return "puzzles";
   return "algodata";
 }
 

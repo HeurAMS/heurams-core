@@ -55,6 +55,11 @@ type PuzzleInstance = {
 新增原语 = **IR 版本升级 + 前端实现**；新增题型不需要。未知原语的降级策略由前端
 决定（建议渲染为文本/隐藏，不能让整个页面崩）。
 
+> **`cloze.bank` 语义**：只有 legacy cloze 会生成 `bank`，且只包含各空位的答案词
+> （不去重、不造干扰词）；Lisp 自定义 cloze 目前无法生成 `bank`。参考 TUI
+> （`puzzles/tui/`）与 Web（`web/`）**当前都不渲染 bank**，会回退为文本输入；
+> 需要选词交互的前端要自行实现，并按这个语义消费 `bank`。
+
 ### `grading` 与交互
 
 ```ts

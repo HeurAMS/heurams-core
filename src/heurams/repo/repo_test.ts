@@ -19,6 +19,7 @@ import {
   DenoRepoStore,
   loadClassicRepoFromDir,
   loadSnapshotFile,
+  writeV2RepoDir,
 } from "./deno_store.ts";
 import { snapshotFromClassicTexts } from "./from_classic.ts";
 import { snapshotFromV2Texts } from "./from_v2.ts";
@@ -41,7 +42,13 @@ import {
   startRepoSessionFromStore,
 } from "./session.ts";
 import { v2FilesFromSnapshot } from "./to_v2.ts";
-import { REPO_FORMAT_VERSION, RepoError, type RepoSnapshot } from "./types.ts";
+import {
+  type AlgodataEntry,
+  REPO_FORMAT_VERSION,
+  RepoError,
+  type RepoSnapshot,
+  type RepoStore,
+} from "./types.ts";
 
 // ============================================================================
 // 经典仓库测试夹具（结构照搬 cngk-t，内容缩小）
@@ -204,6 +211,69 @@ Deno.test("v2: 源文件往返 + codec 快照往返", () => {
   assertEquals(decodeRepoSnapshot(files.snapshot), snapshot);
 });
 
+Deno.test({
+  name: "v2 目录：materials/ 读写往返（DenoRepoStore.source 布局）",
+  fn: async () => {
+    const source = sealRepoSnapshot({
+      formatVersion: REPO_FORMAT_VERSION,
+      manifest: {
+        format_version: 2,
+        package: "materials-dir",
+        version: "1.0.0",
+        title: "资料目录测试",
+      },
+      typedef: { common: { delimiter: "/" } },
+      schedule: { schedule: ["recognition"], routes: { recognition: [] } },
+      payload: [{
+        ident: "u/001",
+        data: { content: "临安", ref: "[1:1~1:2]@教材.txt" },
+      }],
+      puzzles: [],
+      algodata: [],
+      materials: {
+        "教材.txt": { mime: "text/plain", text: "第一行\n第二行" },
+        "笔记.md": { mime: "text/markdown", text: "# 标题" },
+      },
+    });
+
+    const root = await Deno.makeTempDir({ prefix: "heurams-materials-" });
+    try {
+      const written = await writeV2RepoDir(root, v2FilesFromSnapshot(source));
+      assert(written.includes("materials/教材.txt"));
+      assertEquals(
+        await Deno.readTextFile(root + "/materials/教材.txt"),
+        "第一行\n第二行",
+      );
+
+      const loaded = await new DenoRepoStore(root).load();
+      assertEquals(loaded, source);
+      assertEquals(loaded.materials, source.materials);
+      assertEquals(loaded.materials?.["笔记.md"].mime, "text/markdown");
+
+      // 没有 materials/ 目录时按没有材料处理（老仓库兼容）
+      const plainRoot = await Deno.makeTempDir({ prefix: "heurams-plain-" });
+      try {
+        const plain = sealRepoSnapshot({
+          formatVersion: REPO_FORMAT_VERSION,
+          manifest: source.manifest,
+          typedef: source.typedef,
+          schedule: source.schedule,
+          payload: [{ ident: "u/001", data: { content: "临安" } }],
+          puzzles: [],
+          algodata: [],
+        });
+        await writeV2RepoDir(plainRoot, v2FilesFromSnapshot(plain));
+        const plainLoaded = await new DenoRepoStore(plainRoot).load();
+        assertEquals("materials" in plainLoaded, false);
+      } finally {
+        await Deno.remove(plainRoot, { recursive: true });
+      }
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  },
+});
+
 Deno.test("classic: 不支持的 Python 表达式必须报错，不能静默保留 eval:", () => {
   const texts = classicTexts(`["u"]
 content = "x"
@@ -277,6 +347,88 @@ Deno.test("assemble + machine: 模板展开、SM-2 会话、algodata 回写", ()
   assertEquals(sm2["next_date"], 43);
   // 旧算法状态原样保留
   assertEquals((entry[1]["NSP-0"] as JsonObject)["interval"], Infinity);
+});
+
+/** 内存版 RepoStore：验证会话保存写到的是快照上的 algodata */
+class MemoryRepoStore implements RepoStore {
+  readonly #snapshot: RepoSnapshot;
+  saved: AlgodataEntry[] | null = null;
+
+  constructor(snapshot: RepoSnapshot) {
+    this.#snapshot = snapshot;
+  }
+
+  load(): Promise<RepoSnapshot> {
+    return Promise.resolve(this.#snapshot);
+  }
+
+  saveAlgodata(entries: readonly AlgodataEntry[]): Promise<void> {
+    this.saved = entries.map(([ident, data]) => [ident, data]);
+    return Promise.resolve();
+  }
+}
+
+Deno.test("repo: 空 algodata 快照组装时回填，会话保存后 algodata 非空", async () => {
+  // 经典文本不带 algodata.json → 快照 algodata 为空（内容包形态）
+  const repo = snapshotFromClassicTexts({
+    manifest: MANIFEST,
+    typedef: TYPEDEF,
+    schedule: SCHEDULE,
+    payload: PAYLOAD,
+  });
+  assertEquals(repo.algodata, []);
+
+  const atoms = atomsFromRepo(repo, {
+    algorithm: sm2Algorithm,
+    clock,
+    expander: createLispiteExpander(),
+    puzzleDefaults: {
+      cloze: { min_denominator: 2 },
+      mcq: { max_riddles_num: 2 },
+    },
+  });
+  // 组装即回填：algodata 覆盖全部 payload（顺序 = payload 顺序）
+  assertEquals(
+    repo.algodata.map(([ident]) => ident),
+    repo.payload.map((unit) => unit.ident),
+  );
+  for (const atom of atoms) {
+    const entry = repo.algodata.find(([ident]) => ident === atom.ident);
+    assert(entry !== undefined);
+    // 同一对象：Electron 写穿的就是快照里的记录
+    assertEquals(entry[1], atom.electron.algodata);
+  }
+
+  const session = startRepoSession(repo, {
+    algorithm: sm2Algorithm,
+    clock,
+    expander: createLispiteExpander(),
+    puzzleDefaults: {
+      cloze: { min_denominator: 2 },
+      mcq: { max_riddles_num: 2 },
+    },
+    random: () => 0.5,
+    selection: { scheduledNew: 1 },
+  });
+  let guard = 0;
+  while (!session.machine.isFinished) {
+    assert(guard < 200, "机器疑似死循环");
+    session.machine.report(5);
+    guard += 1;
+  }
+
+  const store = new MemoryRepoStore(repo);
+  await saveRepoSessionState(store, new MemorySessionStore(), session);
+  assert(store.saved !== null);
+  assertEquals(
+    store.saved.map(([ident]) => ident),
+    repo.payload.map((unit) => unit.ident),
+  );
+  const entry = store.saved.find(([ident]) => ident === "u/001");
+  assert(entry !== undefined);
+  const sm2 = entry[1]["SM-2"] as JsonObject;
+  assertEquals(sm2["is_activated"], 1);
+  assertEquals(sm2["real_rept"], 1);
 });
 
 Deno.test("session: contentHash 作为仓库身份，恢复时校验", () => {

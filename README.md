@@ -31,7 +31,8 @@ src/heurams/
   machine/              Router → Procession → Expander → LearningMachine（快照/恢复）、
                         选材 selection、SessionStore 持久化契约
   repo/                 Repo v2 格式、classic 转换、contentHash、Deno/OPFS store、
-                        session（完整会话持久化/恢复）、分发打包（pack/snapshot_store）
+                        session（完整会话持久化/恢复）、分发打包（pack/snapshot_store）、
+                        作者 CLI（cli.ts：init/lint/inspect/pack/preview）
   puzzles/              Puzzle IR v1、Lisp 谜题 DSL、legacy 适配、物化、判分
     tui/                IR 的 TUI 参考渲染器 + 交互控制器
   web/                  Web IR 渲染器（浏览器 app）、HTTP 协议、demo 服务端
@@ -96,6 +97,15 @@ deno task repo:pack -- --envelope
 deno task repo:pack -- --keygen
 deno task repo:pack -- --sign-key build/keys/ed25519.key --envelope
 
+# 作者 CLI（uv 风格统一入口；详见 repo/AUTHORING.md）
+deno task repo -- --help
+deno task repo -- init my-pack            # 最小 repo v2 源目录
+deno task repo -- lint my-pack --strict   # 校验（诊断带文件/行号）
+deno task repo -- inspect my-pack         # 统计 + contentHash + 预计包大小
+deno task repo -- pack my-pack -o build/packages --envelope
+deno task repo -- preview my-pack         # 生成 HTML 预览报告（材料区间高亮）
+deno task repo -- preview my-pack --port 8787   # 只读本地预览服务
+
 # 终端里真实复习 cngk（TUI 参考前端；默认 5 个新原子）
 deno task repo:review
 deno task repo:review -- --all
@@ -138,6 +148,13 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
   store、session；
 - ✅ repo 分发：content package（剥离 algodata）+
   `DenoSnapshotRepoStore`（打包/加载/状态分离）；
+- ✅ 作者 CLI（`deno task repo`）：init / lint / inspect / pack / preview
+  单一入口， 全局 `-C/-q/-v/--json/--no-color`，lint 带文件行号诊断与
+  `--strict`， preview 生成带材料区间高亮的单文件报告或只读本地服务（见
+  `repo/AUTHORING.md`）；
+- ✅ 附带资料：materials（`.md` / `.txt`）随内容包分发，payload `ref` 引用
+  1-based / UTF-16 / 半开区间；非空 materials 纳入 contentHash，bridge 暴露
+  `materialIndex` / `materialText` / `state.materials`；
 - ✅ puzzles：IR v1、Lisp DSL、legacy `__origin__` 三型适配、权威判分、物化；
 - ✅ TUI 参考渲染器 + cngk 真实复习 demo；
 - ✅ Web IR 渲染器 + server demo（真实 cngk 会话或三型 showcase）；
@@ -172,7 +189,7 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
 - 调度：`models/algorithms/`（SM-2 / NSP-0 / SM-15M / FSRS + registry）；
 - 会话：`machine/session_store.ts` + Deno/OPFS store（algodata + machine
   快照）；
-- 验证：CI（`.github/workflows/ci.yml`）+ 539 个测试。
+- 验证：CI（`.github/workflows/ci.yml`）+ 580 个测试。
 
 ## 已知边界（非核心）
 
@@ -182,6 +199,9 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
   版本升级策略待定。
 - cngk 仍走 legacy `__origin__` 适配；可以逐步迁移到
   `puzzles/*.lisp`，尚未做跨前端 conformance 套件。
+- cloze 的 `bank`（选词词库）当前只含答案词且不去重（没有干扰项），单空题
+  等于直接给答案；TUI/Web 参考前端尚未渲染 bank，只有 KiriMemo 实现了点选填空。
+  产品语义与跨端 conformance 仍待收口。
 - FSRS 使用 `npm:ts-fsrs@4` 默认参数，和经典 `py-fsrs` 的短期间隔/`fsrs_step`
   语义有差异； SM-15M 的跨卡共享统计改为单卡 algodata 序列化；NSP-0 按旧 TS
   约定维护 `real_rept`。

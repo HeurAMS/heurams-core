@@ -5,6 +5,7 @@
 
 import { assertEquals, assertRejects } from "@std/assert";
 import { loadLearningConfigFile } from "./deno.ts";
+import { createLearningConfig } from "./parse.ts";
 import { ConfigError } from "./types.ts";
 
 const hasFs = (() => {
@@ -66,6 +67,42 @@ Deno.test({
       assertEquals(config.algorithm, "SM-15M");
       assertEquals(config.scheduledNew, 7);
       assertEquals(config.puzzleDefaults["mcq"], { max_riddles_num: "2" });
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: "loadLearningConfigFile: base 提供缺省字段并深合并 puzzleDefaults",
+  ignore: !hasFs,
+  permissions: { read: true, write: true },
+  fn: async () => {
+    const root = await Deno.makeTempDir({ prefix: "heurams-config-" });
+    try {
+      const path = `${root}/config.json`;
+      await Deno.writeTextFile(
+        path,
+        JSON.stringify({
+          scheduledNew: 20,
+          puzzleDefaults: { mcq: { max_riddles_num: "9" } },
+        }),
+      );
+      const base = createLearningConfig({
+        algorithm: "NSP-0",
+        scheduledNew: 5,
+        puzzleDefaults: {
+          cloze: { min_denominator: " 2" },
+          mcq: { max_riddles_num: "2" },
+        },
+      });
+      const config = await loadLearningConfigFile(path, { base });
+      assertEquals(config.algorithm, "NSP-0"); // 缺失 → base
+      assertEquals(config.scheduledNew, 20); // 显式 → 文件
+      assertEquals(config.puzzleDefaults, {
+        cloze: { min_denominator: " 2" }, // 文件未写 → base 保留
+        mcq: { max_riddles_num: "9" }, // 两边都有 → 文件值优先
+      });
     } finally {
       await Deno.remove(root, { recursive: true });
     }

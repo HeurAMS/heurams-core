@@ -19,6 +19,7 @@
 
 import type { JsonObject } from "../core/mod.ts";
 import type { PuzzleSource } from "../puzzles/ir.ts";
+import type { MaterialFile } from "./materials.ts";
 
 /** Repo v2 格式版本 */
 export const REPO_FORMAT_VERSION = 2 as const;
@@ -44,10 +45,16 @@ export type RepoSnapshot = {
   payload: RepoUnit[];
   /** repo/puzzles/*.lisp 的源码（按名称有序） */
   puzzles: PuzzleSource[];
+  /**
+   * 附带资料（材料名 → 文件内容；只有 .md/.txt）。可选：
+   * 老内容包没有这一项，此时 contentHash 也不纳入 materials。
+   */
+  materials?: Record<string, MaterialFile>;
   algodata: AlgodataEntry[];
   /**
-   * 内容指纹：manifest/typedef/schedule/payload/puzzles 的规范化 SHA-256。
-   * 不含 algodata（用户状态可变）；由 `sealRepoSnapshot` 统一计算。
+   * 内容指纹：manifest/typedef/schedule/payload/puzzles（以及非空 materials）
+   * 的规范化 SHA-256。不含 algodata（用户状态可变）；由 `sealRepoSnapshot`
+   * 统一计算。
    */
   contentHash: string;
 };
@@ -58,7 +65,13 @@ export type RepoSnapshotContent = Omit<RepoSnapshot, "contentHash">;
 /** 内容指纹覆盖的部分（不含 algodata，也不含 contentHash 自身） */
 export type RepoContent = Pick<
   RepoSnapshot,
-  "formatVersion" | "manifest" | "typedef" | "schedule" | "payload" | "puzzles"
+  | "formatVersion"
+  | "manifest"
+  | "typedef"
+  | "schedule"
+  | "payload"
+  | "puzzles"
+  | "materials"
 >;
 
 /**

@@ -617,6 +617,187 @@ Deno.test("Machine: 恢复时缺原子/版本不对抛错", () => {
   );
 });
 
+Deno.test("Machine: 无谜题定义时跳过原子并正常收尾（不物化兜底 Recognition）", () => {
+  // routes 引用一个 puzzlesConfig 里不存在的别名，且 puzzlesConfig 为空：
+  // 旧实现会去物化兜底的 Recognition 并抛 PuzzleError。
+  const { atom } = makeAtom("a", {
+    puzzles: {},
+    orbital: {
+      schedule: ["quick_review"],
+      routes: { quick_review: [["Missing", 1]] },
+    },
+  });
+
+  const machine = LearningMachine.create([atom], { random: () => 0.5 });
+  assertEquals(machine.isFinished, true);
+  assertEquals(machine.state, RouterState.FINISHED);
+  assertEquals(machine.router.isFinished, true);
+  assertEquals(machine.puzzle, null);
+  assertEquals(machine.progress.finished, true);
+
+  // 跳过的原子不参与评分：locked 由最终收尾设置，但没有最低分
+  assertEquals(atom.runtime.locked, true);
+  assertEquals(atom.runtime.minRate, Number.POSITIVE_INFINITY);
+});
+
+Deno.test("Machine: 跳过无题原子后停在下一个有效原子上", () => {
+  const { atom: empty } = makeAtom("empty", {
+    puzzles: {},
+    orbital: {
+      schedule: ["recognition"],
+      routes: { recognition: [["Missing", 1]] },
+    },
+  });
+  const { atom: real } = makeAtom("real");
+
+  const machine = LearningMachine.create([empty, real], { random: () => 0.5 });
+  assertEquals(machine.isFinished, false);
+  assertEquals(machine.atom?.ident, "real");
+  assertEquals(machine.progress.atom, "real");
+  // 新原子阶段（recognition）是第一个队列
+  assertEquals(machine.progress.processionIndex, 0);
+  assertEquals(machine.progress.processionName, "新记忆");
+});
+
+Deno.test("Machine: 跳过原子后快照/fromSnapshot 仍可往返并续跑", () => {
+  const { atom: empty } = makeAtom("empty", {
+    puzzles: {},
+    orbital: {
+      schedule: ["recognition"],
+      routes: { recognition: [["Missing", 1]] },
+    },
+  });
+  const { atom: real } = makeAtom("real");
+
+  const machine = LearningMachine.create([empty, real], { random: () => 0.5 });
+  const snapshot = machine.snapshot();
+  const decoded = jsonCodec.decode(
+    jsonCodec.encode(snapshot as unknown as JsonValue),
+  ) as unknown as MachineSnapshot;
+  const restored = LearningMachine.fromSnapshot(
+    decoded,
+    new Map<string, SchedulableAtom>([
+      [empty.ident, empty],
+      [real.ident, real],
+    ]),
+    { random: () => 0.5 },
+  );
+
+  assertEquals(restored.progress, machine.progress);
+  assertEquals(restored.snapshot(), machine.snapshot());
+
+  runToEnd(machine);
+  runToEnd(restored);
+  assertEquals(machine.snapshot(), restored.snapshot());
+});
+
+Deno.test("Machine: progress 暴露 processionPosition/Total，失败重排会增长 total", () => {
+  const { atom } = makeAtom("a", { activated: true });
+  const machine = LearningMachine.create([atom], { random: () => 0.5 });
+
+  assertEquals(machine.progress.processionPosition, 0);
+  assertEquals(machine.progress.processionTotal, 1);
+
+  // 先失手 3 分再 5 分：质量 3 → 原子 append 回队尾，total 增长
+  machine.report(3);
+  machine.report(5);
+  assertEquals(machine.progress.processionPosition, 1);
+  assertEquals(machine.progress.processionTotal, 2);
+
+  // 结束后 progress 归零
+  runToEnd(machine);
+  assertEquals(machine.progress.processionPosition, 0);
+  assertEquals(machine.progress.processionTotal, 0);
+});
+
+Deno.test("Machine: fromSnapshot 校验 options.contentHash / seed", () => {
+  const { atom } = makeAtom("a", { activated: true });
+  const machine = LearningMachine.create([atom], {
+    random: () => 0.5,
+    contentHash: "hash-a",
+    seed: "seed-a",
+  });
+  const snapshot = machine.snapshot();
+  const atoms = new Map<string, SchedulableAtom>([[atom.ident, atom]]);
+
+  // 一致时正常恢复
+  const restored = LearningMachine.fromSnapshot(snapshot, atoms, {
+    random: () => 0.5,
+    contentHash: "hash-a",
+    seed: "seed-a",
+  });
+  assertEquals(restored.snapshot(), snapshot);
+  assertEquals(restored.snapshot().repoContentHash, "hash-a");
+  assertEquals(restored.snapshot().seed, "seed-a");
+
+  // 指纹不一致 → MachineError
+  assertThrows(
+    () =>
+      LearningMachine.fromSnapshot(snapshot, atoms, {
+        contentHash: "hash-b",
+      }),
+    MachineError,
+    "contentHash",
+  );
+
+  // seed 不一致 → MachineError
+  assertThrows(
+    () => LearningMachine.fromSnapshot(snapshot, atoms, { seed: "seed-b" }),
+    MachineError,
+    "seed",
+  );
+});
+
+Deno.test("Machine: 旧快照缺 seed/contentHash 时采用 options 提供的值", () => {
+  const { atom } = makeAtom("a", { activated: true });
+  const machine = LearningMachine.create([atom], { random: () => 0.5 });
+  const legacy = jsonCodec.decode(
+    jsonCodec.encode(machine.snapshot() as unknown as JsonValue),
+  ) as unknown as MachineSnapshot;
+  // 模拟旧版本快照：没有 seed，repoContentHash 为 null
+  delete legacy.seed;
+  legacy.repoContentHash = null;
+
+  const restored = LearningMachine.fromSnapshot(
+    legacy,
+    new Map<string, SchedulableAtom>([[atom.ident, atom]]),
+    { random: () => 0.5, seed: "legacy-seed", contentHash: "hash-x" },
+  );
+  assertEquals(restored.snapshot().seed, "legacy-seed");
+  assertEquals(restored.snapshot().repoContentHash, "hash-x");
+  // 再次往返时沿用恢复后的值
+  const again = LearningMachine.fromSnapshot(
+    restored.snapshot(),
+    new Map<string, SchedulableAtom>([[atom.ident, atom]]),
+    { random: () => 0.5 },
+  );
+  assertEquals(again.snapshot().seed, "legacy-seed");
+  assertEquals(again.snapshot().repoContentHash, "hash-x");
+});
+
+Deno.test("Machine: 旧快照缺 position.puzzle 时按 seed 重新物化同一题面", () => {
+  const { atom } = makeAtom("a", { activated: true });
+  const machine = LearningMachine.create([atom], { random: () => 0.5 });
+  const legacy = jsonCodec.decode(
+    jsonCodec.encode(machine.snapshot() as unknown as JsonValue),
+  ) as unknown as MachineSnapshot;
+  assert(machine.puzzle !== null);
+  // 模拟旧版本快照：没有冻结题面
+  delete legacy.position.puzzle;
+
+  const restored = LearningMachine.fromSnapshot(
+    legacy,
+    new Map<string, SchedulableAtom>([[atom.ident, atom]]),
+    { random: () => 0.5 },
+  );
+  assertEquals(restored.puzzle, machine.puzzle);
+  assertEquals(restored.progress, machine.progress);
+
+  runToEnd(machine);
+  runToEnd(restored);
+  assertEquals(machine.snapshot(), restored.snapshot());
+});
+
 Deno.test("端到端: Lispite 模板展开 + SM-2 + 机器完整会话", () => {
   const expander = createLispiteExpander();
   const orbital: Orbital = {

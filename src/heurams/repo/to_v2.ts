@@ -6,6 +6,7 @@
  * - `manifest.toml`：`format_version = 2` + 清单字段；
  * - `typedef.toml` / `schedule.toml`：与经典含义一致，模板已迁成 `lisp:`；
  * - `payload.toml`：`[[unit]]` 数组，每条 `ident` + `[unit.data]`，顺序即文件顺序；
+ * - `materials/`：附带资料（`<材料名>.md` / `.txt`，纯文本，mime 由扩展名决定）；
  * - `algodata.json`：core/json_codec 编码的 `{format_version, algodata: Entry[]}`；
  * - `repo.snapshot.json`：整个 RepoSnapshot 的 codec 字节（跨端/OPFS/RPC 用）。
  *
@@ -29,6 +30,8 @@ export interface V2RepoFiles {
   snapshot: Uint8Array;
   /** puzzles/<name>.lisp 文件内容（name → source） */
   puzzles: Record<string, string>;
+  /** materials/<name> 文件内容（name → 文本；没有材料时为空对象） */
+  materials: Record<string, string>;
 }
 
 /** 给源文件加统一头部注释，说明格式与编辑注意事项 */
@@ -73,7 +76,18 @@ export function v2FilesFromSnapshot(snapshot: RepoSnapshot): V2RepoFiles {
     puzzles: Object.fromEntries(
       snapshot.puzzles.map((puzzle) => [puzzle.name, puzzle.source]),
     ),
+    materials: materialTextsFromSnapshot(snapshot),
   };
+}
+
+/** 取快照里的材料集合（没有 materials 时返回空对象） */
+export function materialTextsFromSnapshot(
+  snapshot: RepoSnapshot,
+): Record<string, string> {
+  const materials = snapshot.materials ?? {};
+  return Object.fromEntries(
+    Object.keys(materials).sort().map((name) => [name, materials[name].text]),
+  );
 }
 
 function isJsonObject(value: JsonValue): value is JsonObject {

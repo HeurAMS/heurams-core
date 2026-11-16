@@ -47,6 +47,33 @@ Deno.test("summarizeRepo 只读算法状态，不展开内容", () => {
   assertEquals(selection.fresh.length, 3);
 });
 
+Deno.test("summarizeRepo 不回填 algodata；materializeAtoms 才登记并共享对象", () => {
+  const repo = snapshot();
+  assertEquals(repo.algodata, []);
+
+  // 摘要只是选材临时视图：不能把整包 950 条默认记录塞进快照，否则
+  // snapshot/持久化每次都要传整包 algodata（移动端快速通过会变卡）。
+  summarizeRepo(repo, { algorithm, clock });
+  assertEquals(repo.algodata, []);
+
+  // 只有真正物化的原子才登记进快照；写穿落在同一个对象上。
+  const atoms = materializeAtoms(repo, { algorithm, clock }, ["a"]);
+  assertEquals(atoms.length, 1);
+  assertEquals(repo.algodata.map(([ident]) => ident), ["a"]);
+  atoms[0].electron.activate();
+
+  // 再次物化同一个 ident：复用同一对象、不重复登记。
+  const again = materializeAtoms(repo, { algorithm, clock }, ["a"]);
+  assertEquals(again.length, 1);
+  assertEquals(again[0].electron.algodata, atoms[0].electron.algodata);
+  assertEquals(again[0].isActivated(), true);
+  assertEquals(repo.algodata.length, 1);
+  assertEquals(
+    (repo.algodata[0][1]["SM-2"] as { is_activated: number }).is_activated,
+    1,
+  );
+});
+
 Deno.test("materializeAtoms 只实例化请求的 ident", () => {
   const atoms = materializeAtoms(snapshot(), { algorithm, clock }, ["c", "a"]);
   assertEquals(atoms.map((atom) => atom.ident), ["c", "a"]);

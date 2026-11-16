@@ -9,7 +9,7 @@
 import { assert, assertEquals, assertThrows } from "@std/assert";
 
 import { type Entry, type JsonValue } from "./json.ts";
-import { CodecError, jsonCodec } from "./json_codec.ts";
+import { CodecError, decodeText, jsonCodec } from "./json_codec.ts";
 
 /** 走一遍 encode -> decode */
 function roundTrip(value: JsonValue): JsonValue {
@@ -116,6 +116,20 @@ Deno.test("codec: 非特殊名的 $num 对象按普通对象处理", () => {
 Deno.test("codec: 外部普通 JSON 可以直接解码", () => {
   const decoded = jsonCodec.decode(bytes('{"a":[1,2,{"b":true}],"c":null}'));
   assertEquals(decoded, { a: [1, 2, { b: true }], c: null });
+});
+
+Deno.test("codec: 外部 JSON 的 Unicode 转义也能还原特殊数字标签", () => {
+  // JSON 允许把 \u0024 写成 "$"：文本里没有字面量 "$num"，但解析后是标签对象。
+  // 快路径必须识别 \u 转义，否则会把它当普通对象返回。
+  assertEquals(
+    decodeText('{"\\u0024num":"Infinity"}'),
+    Number.POSITIVE_INFINITY,
+  );
+  assertEquals(decodeText('{"\\u0024num":"-0"}'), -0);
+  // 转义层同样有效：{"$obj": {"a": 1}} 应解出内层对象
+  assertEquals(decodeText('{"\\u0024obj":{"a":1}}'), { a: 1 });
+  // 普通字符串值里出现 \u0024 不受影响
+  assertEquals(decodeText('[1,"\\u0024num"]'), [1, "$num"]);
 });
 
 Deno.test("codec: __proto__ 键不会污染原型", () => {

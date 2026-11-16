@@ -7,12 +7,29 @@
  */
 
 import { parse as parseToml } from "@std/toml";
-import { type LearningConfig, parseLearningConfig } from "./mod.ts";
+import {
+  DEFAULT_LEARNING_CONFIG,
+  type LearningConfig,
+  parseLearningConfigWithBase,
+} from "./mod.ts";
 import { ConfigError } from "./types.ts";
+
+/** `loadLearningConfigFile` 选项 */
+export interface LoadLearningConfigOptions {
+  /**
+   * 缺省字段的基线配置；省略时用 {@link DEFAULT_LEARNING_CONFIG}。
+   *
+   * 传入 `base` 时缺失字段沿用 base，`puzzleDefaults` 与 base 深合并
+   * （文件里的键优先）。demo 配置用它保留 `scheduledNew=5` 与 cngk 的
+   * puzzle 默认值。
+   */
+  base?: LearningConfig;
+}
 
 /** 从文件加载学习配置（扩展名 .json 用 JSON，其他按 TOML） */
 export async function loadLearningConfigFile(
   path: string,
+  options: LoadLearningConfigOptions = {},
 ): Promise<LearningConfig> {
   let text: string;
   try {
@@ -31,7 +48,10 @@ export async function loadLearningConfigFile(
   }
 
   try {
-    return parseLearningConfig(value);
+    return parseLearningConfigWithBase(
+      value,
+      options.base ?? DEFAULT_LEARNING_CONFIG,
+    );
   } catch (error) {
     if (error instanceof ConfigError) {
       throw new ConfigError(`${path}: ${error.message}`, { cause: error });

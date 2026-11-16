@@ -116,9 +116,14 @@ export type ClozeViewNode = {
   label?: string;
   size?: "sm" | "md" | "lg";
   /**
-   * 选词填空的候选词（已经包含正确答案与干扰词）。
+   * 选词填空的候选词（可选）。
    *
-   * 可选：旧 IR 或 Lisp 自定义 cloze 没有词库时，前端回退到文本输入。
+   * 实际语义以当前实现为准（容易误解，前端请按能力判断）：
+   *
+   * - 只有 **legacy cloze** 会生成 bank，且只包含各空位的答案词（含重复，不去重），
+   *   **不包含干扰词**；词序由题目 seed 确定性打乱；
+   * - Lisp 自定义 cloze 目前**无法**生成 bank（DSL 的 cloze 原语只接受 label/size）；
+   * - 旧 IR 或没有 bank 时，前端应回退到文本输入。
    */
   bank?: string[];
 };
@@ -419,6 +424,29 @@ const VIEW_NODE_TYPES: readonly ViewNodeType[] = [
   "text",
 ];
 
+/** text.role 的合法取值（与 {@link ViewRole} 保持一致） */
+const VIEW_ROLES: readonly ViewRole[] = [
+  "primary",
+  "secondary",
+  "annotation",
+  "translation",
+  "hint",
+  "explanation",
+  "muted",
+];
+
+/** 布局间距 / 填空尺寸的合法取值 */
+const GAP_SIZES = ["sm", "md", "lg"] as const;
+
+/** reveal 展开策略的合法取值 */
+const REVEAL_OPEN_MODES = ["manual", "auto", "after-submit"] as const;
+
+/** button.tone 的合法取值 */
+const BUTTON_TONES = ["primary", "neutral"] as const;
+
+/** self-rate option.tone 的合法取值 */
+const SELF_RATE_TONES = ["success", "warning", "danger", "neutral"] as const;
+
 function assertViewNode(value: unknown, path: string): void {
   if (!isPlainObject(value) || typeof value["type"] !== "string") {
     throw new PuzzleError(`${path} 必须是带 type 的视图节点`);
@@ -427,14 +455,26 @@ function assertViewNode(value: unknown, path: string): void {
   switch (type) {
     case "text":
       requireString(value, "text", path);
+      optionalEnum(value, "role", path, VIEW_ROLES);
       break;
     case "heading":
       requireString(value, "text", path);
+      if (value["level"] !== undefined) {
+        const level = value["level"];
+        if (level !== 1 && level !== 2 && level !== 3) {
+          throw new PuzzleError(`${path}.level 必须是 1/2/3`);
+        }
+      }
       break;
     case "column":
-    case "row":
     case "actions":
       requireChildren(value, path);
+      if (type === "column") optionalEnum(value, "gap", path, GAP_SIZES);
+      break;
+    case "row":
+      requireChildren(value, path);
+      optionalEnum(value, "gap", path, GAP_SIZES);
+      optionalBoolean(value, "wrap", path);
       break;
     case "grid":
       if (
@@ -447,6 +487,7 @@ function assertViewNode(value: unknown, path: string): void {
     case "reveal":
       requireString(value, "label", path);
       requireChildren(value, path);
+      optionalEnum(value, "open", path, REVEAL_OPEN_MODES);
       break;
     case "cloze": {
       const tokens = value["tokens"];
@@ -460,9 +501,19 @@ function assertViewNode(value: unknown, path: string): void {
         if (token["type"] === "text") {
           requireString(token, "text", `${path}.tokens[${index}]`);
         } else if (token["type"] === "blank") {
-          requireString(token, "id", `${path}.tokens[${index}]`);
+          const tokenPath = `${path}.tokens[${index}]`;
+          requireString(token, "id", tokenPath);
+          optionalString(token, "placeholder", tokenPath);
+          if (token["width"] !== undefined) {
+            const width = token["width"];
+            if (!Number.isInteger(width) || (width as number) < 1) {
+              throw new PuzzleError(`${tokenPath}.width 必须是正整数`);
+            }
+          }
         } else throw new PuzzleError(`${path}.tokens[${index}].type 非法`);
       }
+      optionalString(value, "label", path);
+      optionalEnum(value, "size", path, GAP_SIZES);
       if (value["bank"] !== undefined) {
         if (!Array.isArray(value["bank"])) {
           throw new PuzzleError(`${path}.bank 必须是字符串数组`);
@@ -477,6 +528,8 @@ function assertViewNode(value: unknown, path: string): void {
     }
     case "choices": {
       requireString(value, "slot", path);
+      optionalString(value, "label", path);
+      optionalBoolean(value, "multiple", path);
       const options = value["options"];
       if (!Array.isArray(options) || options.length === 0) {
         throw new PuzzleError(`${path}.options 必须是非空数组`);
@@ -485,13 +538,24 @@ function assertViewNode(value: unknown, path: string): void {
         if (!isPlainObject(option)) {
           throw new PuzzleError(`${path}.options[${index}] 非法`);
         }
-        requireString(option, "id", `${path}.options[${index}]`);
-        requireString(option, "label", `${path}.options[${index}]`);
+        const optionPath = `${path}.options[${index}]`;
+        requireString(option, "id", optionPath);
+        requireString(option, "label", optionPath);
+        optionalBoolean(option, "disabled", optionPath);
       }
       break;
     }
     case "input":
       requireString(value, "slot", path);
+      optionalString(value, "label", path);
+      optionalString(value, "placeholder", path);
+      optionalBoolean(value, "multiline", path);
+      if (value["maxLength"] !== undefined) {
+        const maxLength = value["maxLength"];
+        if (!Number.isInteger(maxLength) || (maxLength as number) < 1) {
+          throw new PuzzleError(`${path}.maxLength 必须是正整数`);
+        }
+      }
       break;
     case "self-rate": {
       const options = value["options"];
@@ -505,7 +569,15 @@ function assertViewNode(value: unknown, path: string): void {
           );
         }
         requireString(option, "label", `${path}.options[${index}]`);
+        optionalEnum(
+          option,
+          "tone",
+          `${path}.options[${index}]`,
+          SELF_RATE_TONES,
+        );
+        optionalString(option, "shortcut", `${path}.options[${index}]`);
       }
+      optionalString(value, "label", path);
       break;
     }
     case "button":
@@ -513,6 +585,7 @@ function assertViewNode(value: unknown, path: string): void {
         throw new PuzzleError(`${path}.action 必须是 submit/reset`);
       }
       requireString(value, "label", path);
+      optionalEnum(value, "tone", path, BUTTON_TONES);
       break;
     case "annotation":
     case "tags": {
@@ -523,6 +596,7 @@ function assertViewNode(value: unknown, path: string): void {
       ) {
         throw new PuzzleError(`${path}.items 必须是字符串数组`);
       }
+      optionalString(value, "label", path);
       break;
     }
     case "divider":
@@ -533,6 +607,7 @@ function assertViewNode(value: unknown, path: string): void {
       ) {
         throw new PuzzleError(`${path}.progress 的 current/total 必须是数字`);
       }
+      optionalString(value, "label", path);
       break;
     default:
       throw new PuzzleError(`${path}.type 未知: ${type}`);
@@ -584,6 +659,52 @@ function requireString(
   path: string,
 ): void {
   if (typeof object[key] !== "string") {
+    throw new PuzzleError(`${path}.${key} 必须是字符串`);
+  }
+}
+
+/** 可选字段：若存在则必须是给定枚举之一，否则抛错（带字段路径） */
+function optionalEnum<T extends string>(
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+  allowed: readonly T[],
+): void {
+  const value = object[key];
+  if (value === undefined) return;
+  if (
+    typeof value !== "string" || !(allowed as readonly string[]).includes(value)
+  ) {
+    throw new PuzzleError(
+      `${path}.${key} 必须是 ${allowed.join("/")} 之一，收到: ${
+        JSON.stringify(value)
+      }`,
+    );
+  }
+}
+
+/** 可选字段：若存在则必须是布尔值 */
+function optionalBoolean(
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+): void {
+  const value = object[key];
+  if (value === undefined) return;
+  if (typeof value !== "boolean") {
+    throw new PuzzleError(`${path}.${key} 必须是布尔值`);
+  }
+}
+
+/** 可选字段：若存在则必须是字符串 */
+function optionalString(
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+): void {
+  const value = object[key];
+  if (value === undefined) return;
+  if (typeof value !== "string") {
     throw new PuzzleError(`${path}.${key} 必须是字符串`);
   }
 }

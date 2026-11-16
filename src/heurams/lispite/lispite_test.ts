@@ -360,6 +360,26 @@ Deno.test("解释器实例与宿主调用", () => {
   assertThrows(() => lispite.apply(1, []), LispiteError);
 });
 
+Deno.test("Lispite.reset: 清空用户定义/改写，重新安装内置过程并保留构造绑定", () => {
+  const lispite = new Lispite({ payload: { content: "abc" } });
+
+  assertEquals(lispite.run("(define helper 41) helper"), 41);
+  lispite.run("(set! car 1)");
+  lispite.define("host-value", 7);
+
+  lispite.reset();
+
+  // 用户 define / 宿主 define 都消失
+  assertThrows(() => lispite.run("helper"), LispiteError);
+  assertThrows(() => lispite.run("host-value"), LispiteError);
+  // 被 set! 改写的内置过程恢复；构造时的宿主绑定重新安装
+  assertEquals(lispite.run("(car (list 1 2))"), 1);
+  assertEquals(lispite.run('(get payload "content")'), "abc");
+
+  // 重置后仍可正常使用并再次定义
+  assertEquals(lispite.run("(define again 1) (+ again 1)"), 2);
+});
+
 Deno.test("渲染与真假判定", () => {
   assertEquals(formatValue(lisp("'foo")), "foo");
   assertEquals(formatValue(lisp('"a"')), '"a"');

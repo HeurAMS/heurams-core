@@ -115,6 +115,79 @@ Deno.test("contentHash: 形状与稳定性", () => {
   assertEquals(withState.contentHash, first.contentHash);
 });
 
+Deno.test("contentHash: 附带资料只在非空时纳入（老包指纹不变）", () => {
+  // 这份内容在材质功能加入前就算过：老包必须得到同一个指纹
+  const legacyContent: RepoSnapshotContent = {
+    formatVersion: REPO_FORMAT_VERSION,
+    manifest: {
+      format_version: 2,
+      package: "legacy-hash",
+      title: "老包",
+    },
+    typedef: { common: { delimiter: "/" } },
+    schedule: { schedule: ["final_review"], routes: { final_review: [] } },
+    payload: [{
+      ident: "u/001",
+      data: { content: "临安/春雨", note: ["陆游"] },
+    }],
+    puzzles: [],
+    algodata: [],
+  };
+  const legacyHash =
+    "sha256:f5e66bdbcaff241dbb2d26e3132e67b79c877321eb4f963704933a49a623d112";
+
+  assertEquals(computeRepoContentHash(legacyContent), legacyHash);
+  const legacy = sealRepoSnapshot(legacyContent);
+  assertEquals(legacy.contentHash, legacyHash);
+  assertEquals("materials" in legacy, false);
+
+  // 显式空 materials = 没有材料：形状与指纹都不变
+  const withEmpty = sealRepoSnapshot({ ...legacyContent, materials: {} });
+  assertEquals(withEmpty.contentHash, legacyHash);
+  assertEquals("materials" in withEmpty, false);
+
+  // 非空 materials 纳入指纹，且稳定
+  const materials = {
+    "教材.txt": { mime: "text/plain" as const, text: "第一行\n第二行" },
+  };
+  const withMaterials = sealRepoSnapshot({ ...legacyContent, materials });
+  assert(withMaterials.contentHash !== legacyHash);
+  assertEquals(
+    sealRepoSnapshot(structuredClone({ ...legacyContent, materials }))
+      .contentHash,
+    withMaterials.contentHash,
+  );
+
+  // 材料文本、文件名、meta 都参与指纹
+  const changedText = sealRepoSnapshot({
+    ...legacyContent,
+    materials: {
+      "教材.txt": { mime: "text/plain", text: "第一行\n第二行（改）" },
+    },
+  });
+  assert(changedText.contentHash !== withMaterials.contentHash);
+
+  const changedName = sealRepoSnapshot({
+    ...legacyContent,
+    materials: {
+      "课本.txt": { mime: "text/plain", text: "第一行\n第二行" },
+    },
+  });
+  assert(changedName.contentHash !== withMaterials.contentHash);
+
+  const withMeta = sealRepoSnapshot({
+    ...legacyContent,
+    materials: {
+      "教材.txt": {
+        mime: "text/plain",
+        text: "第一行\n第二行",
+        meta: { label: "重点" },
+      },
+    },
+  });
+  assert(withMeta.contentHash !== withMaterials.contentHash);
+});
+
 Deno.test("contentHash: 内容改动可被检测", () => {
   const snapshot = sealRepoSnapshot(minimalContent());
   const changed = computeRepoContentHash(minimalContent({

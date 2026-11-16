@@ -14,8 +14,10 @@
  *
  * 设计要点：
  *
- * - 整个展开器**复用一个 Lispite 实例**，但每次求值前用 `define` 重新绑定
- *   三个环境变量，避免上一次模板里的 `define` / `set!` 污染下一次求值；
+ * - 整个展开器复用一个 Lispite 实例以省掉重复构造，但**每次求值前调用
+ *   `Lispite.reset()`** 重建全局环境（重新安装内置过程）再绑定三个环境变量。
+ *   模板是外部内容包提供的不可信输入，只重绑三个变量不足以阻止
+ *   `define` / `set!` 跨模板泄漏甚至改写内置过程（如 `(set! car 1)`）；
  * - 每次求值都套上 {@link withBudget}：Lispite 的尾调用优化让死循环合法存在，
  *   没有预算刹车会直接卡死宿主；
  * - 求值结果只做数据转换，**不再二次展开**，与旧 Evalizer 的单遍语义一致，
@@ -68,8 +70,8 @@ export interface LispiteExpanderOptions {
 /**
  * 创建基于 Lispite 的内容展开器
  *
- * 展开器可以放心在多个 Nucleon 之间共享：环境在每次模板求值前重新绑定，
- * 内部只保留一个 Lispite 实例与固定的前缀 / 预算配置。
+ * 展开器可以放心在多个 Nucleon 之间共享：每次模板求值前都会重置解释器全局
+ * 环境并重新绑定三个变量，内部只保留一个 Lispite 实例与固定的前缀 / 预算配置。
  *
  * @param options 前缀与求值预算（均可省略）
  * @returns {@link ContentExpander} 端口实现
@@ -138,6 +140,8 @@ function evaluateTemplate(
   budget: ResolvedBudget,
 ): JsonValue {
   const source = template.slice(prefix.length);
+  // 隔离模板副作用：重建全局环境（含内置过程）后再绑定本次的 payload/nucleon/default
+  lispite.reset();
   bindEnvironment(lispite, environment);
 
   let result: LispiteValue;
@@ -222,7 +226,7 @@ function unserializableError(template: string): ParticleError {
   );
 }
 
-/** 每次模板求值前重新绑定三个环境变量 */
+/** 每次模板求值（reset 之后）重新绑定三个环境变量 */
 function bindEnvironment(
   lispite: Lispite,
   environment: ExpansionEnvironment,

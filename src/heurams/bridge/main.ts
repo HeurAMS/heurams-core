@@ -16,7 +16,10 @@
  * 下次启动 createSession 时传回。
  *
  * 无会话方法：plan / overview 只读内容与 algodata，返回页面（单元集/统计/负荷）
- * 需要的汇总数据，不创建会话。
+ * 需要的汇总数据，不创建会话；inspectRepo 是内容包安装前的只读校验接口，
+ * 会强制重算并比对 contentHash，并严格校验附带资料（materials）与所有 ref；
+ * materialIndex / materialText 暴露材料的只读索引与全文（运行时容错，坏 ref
+ * 只降级为 warning）。
  *
  * 不依赖 Deno API、文件系统或网络；内容快照与用户状态全部由宿主传入。
  * @module
@@ -76,6 +79,15 @@ import {
 import { assertRepoIdentity } from "../repo/session.ts";
 import { type AlgodataEntry, type RepoSnapshot } from "../repo/types.ts";
 import { assertRepoSnapshot } from "../repo/snapshot.ts";
+import {
+  materialIndexFromSnapshot,
+  type MaterialRef,
+  type MaterialsMap,
+  parseMaterialRefValue,
+  refValueOfUnit,
+  resolveMaterialRefs,
+  resolveMaterialRefValue,
+} from "../repo/materials.ts";
 
 /** 桥协议版本；协议有破坏性变更时 +1 */
 const BRIDGE_PROTOCOL_VERSION = 1;
@@ -97,7 +109,6 @@ interface RunningSession {
   session: {
     repo: RepoSnapshot;
     atoms: ReturnType<typeof atomsFromRepo>;
-    summaries: AtomSummary[];
     machine: LearningMachine;
   };
   /** 当前排程摘要；提交/评分/重置后更新，state 读取不再重算。 */
@@ -266,6 +277,147 @@ function decodeSnapshot(repoJson: string): RepoSnapshot {
   }
 }
 
+/** 统一的 BAD_REPO 包装（保留原始错误信息与 cause） */
+function badRepoError(cause: unknown): BridgeError {
+  return new BridgeError(
+    "BAD_REPO",
+    cause instanceof Error ? cause.message : String(cause),
+    { cause },
+  );
+}
+
+/** 取快照里的 materials（没有时返回空映射） */
+function materialsOf(repo: RepoSnapshot): MaterialsMap {
+  return repo.materials ?? {};
+}
+
+/** 解析单个单元 payload 里的 ref（运行时容错：坏 ref 只降级为空数组） */
+function materialRefsOfPayload(
+  payload: JsonObject,
+  repo: RepoSnapshot,
+): MaterialRef[] {
+  const raw = payload["ref"];
+  if (raw === undefined) return [];
+  return resolveMaterialRefValue(raw, materialsOf(repo)).refs;
+}
+
+/** 当前原子引用到的材料区间（无 ref / 坏 ref 时返回空数组，不崩会话） */
+function materialRefsOfAtom(
+  atom: { readonly content: JsonObject } | null,
+  repo: RepoSnapshot,
+): MaterialRef[] {
+  if (atom === null) return [];
+  return materialRefsOfPayload(atom.content, repo);
+}
+
+/**
+ * 严格校验所有 payload 的 ref（内容包安装前用），返回可解析的 ref 条目数
+ *
+ * 与运行时相反：这里任何坏引用都抛 BAD_REPO，不做降级。
+ */
+function validateRepoMaterialRefs(repo: RepoSnapshot): number {
+  const materials = materialsOf(repo);
+  let refCount = 0;
+  for (const unit of repo.payload) {
+    const raw = refValueOfUnit(unit);
+    if (raw === undefined) continue;
+    let specs;
+    try {
+      specs = parseMaterialRefValue(raw);
+    } catch (cause) {
+      throw new BridgeError(
+        "BAD_REPO",
+        "payload." + unit.ident + ".ref 非法: " + errorText(cause),
+        { cause },
+      );
+    }
+    const resolved = resolveMaterialRefs(specs, materials);
+    if (resolved.warnings.length > 0) {
+      throw new BridgeError(
+        "BAD_REPO",
+        "payload." + unit.ident + ".ref 无法解析: " + resolved.warnings[0],
+      );
+    }
+    refCount += resolved.refs.length;
+  }
+  return refCount;
+}
+
+/** 取错误信息文本 */
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** manifest 里的可选字符串字段：缺失/非字符串一律 null（不猜测类型） */
+function optionalManifestString(
+  manifest: JsonObject,
+  key: string,
+): string | null {
+  const value = manifest[key];
+  return typeof value === "string" ? value : null;
+}
+
+/**
+ * 只读校验内容包快照，返回宿主安装前需要的元信息
+ *
+ * 与 `plan` / `overview` 不同，这里**强制重算并比对 contentHash**：
+ * 外部内容包来自不可信来源，安装前必须确认内容未被篡改。
+ */
+function inspectRepoInternal(repoJson: string): string {
+  if (typeof repoJson !== "string" || repoJson.length === 0) {
+    throw new BridgeError("BAD_REPO", "缺少 repo snapshot JSON");
+  }
+  let repo: RepoSnapshot;
+  try {
+    repo = decodeRepoSnapshotText(repoJson, { verifyContentHash: true });
+  } catch (cause) {
+    throw badRepoError(cause);
+  }
+  const manifest = repo.manifest;
+  const packageName = manifest["package"];
+  if (typeof packageName !== "string" || packageName.length === 0) {
+    throw new BridgeError("BAD_REPO", "manifest.package 必须是非空字符串");
+  }
+  // 材料结构由 assertRepoSnapshot 校验；这里再严格校验所有 payload 的 ref
+  // （材料存在、区间不越界），安装坏包时直接 BAD_REPO。
+  const refCount = validateRepoMaterialRefs(repo);
+  return ok({
+    contentHash: repo.contentHash,
+    formatVersion: repo.formatVersion,
+    package: packageName,
+    version: optionalManifestString(manifest, "version"),
+    title: optionalManifestString(manifest, "title"),
+    author: optionalManifestString(manifest, "author"),
+    desc: optionalManifestString(manifest, "desc"),
+    entryCount: repo.payload.length,
+    puzzleCount: repo.puzzles.length,
+    materialCount: Object.keys(materialsOf(repo)).length,
+    refCount,
+  });
+}
+
+/** 附带资料索引：材料列表 + 所有可解析 ref 的单元（坏 ref 降级为 warning） */
+function materialIndexInternal(repoJson: string): string {
+  const repo = decodeSnapshot(repoJson);
+  return ok(materialIndexFromSnapshot(repo));
+}
+
+/** 读取单条材料全文（不存在/名字非法 → BAD_REPO） */
+function materialTextInternal(repoJson: string, name: unknown): string {
+  if (typeof name !== "string" || name.length === 0) {
+    throw new BridgeError("BAD_REPO", "缺少材料名");
+  }
+  const repo = decodeSnapshot(repoJson);
+  const materials = materialsOf(repo);
+  if (!Object.hasOwn(materials, name)) {
+    throw new BridgeError("BAD_REPO", "材料不存在: " + name);
+  }
+  const file = materials[name];
+  const data: JsonObject = { name, mime: file.mime, text: file.text };
+  if (file.meta !== undefined) data["meta"] = file.meta;
+  return ok(data);
+}
+
 function decodeAlgodata(
   algodataJson: string | null | undefined,
 ): AlgodataEntry[] | null {
@@ -300,7 +452,9 @@ function loadRepoInputs(
   const algodata = decodeAlgodata(algodataJson);
   if (algodata !== null) {
     repo.algodata = algodata;
-    assertRepoSnapshot(repo);
+    // 与 decodeSnapshot / createSessionInternal 一致：algodata 注入只改用户状态，
+    // 不该在每次 plan/overview 时重算全量内容指纹（QuickJS 上代价明显）。
+    assertRepoSnapshot(repo, { verifyContentHash: false });
   }
   return { repo, config };
 }
@@ -378,14 +532,6 @@ function planFromSelection(
   };
 }
 
-function planFromSummaries(
-  summaries: readonly AtomSummary[],
-  config: LearningConfig,
-): JsonObject {
-  const selection = selectAtoms(summaries, selectionOptions(config));
-  return planFromSelection(summaries, selection, config);
-}
-
 function startSession(
   repo: RepoSnapshot,
   config: LearningConfig,
@@ -404,14 +550,13 @@ function startSession(
     puzzles: PuzzleLibrary.fromSources(repo.puzzles),
     puzzleDefaults: config.puzzleDefaults,
   });
-  return { repo, atoms: selected, summaries: prepared.summaries, machine };
+  return { repo, atoms: selected, machine };
 }
 
 function restoreSession(
   repo: RepoSnapshot,
   config: LearningConfig,
   sessionJson: string,
-  prepared: SummaryPrepared,
 ) {
   let stored: StoredSession;
   try {
@@ -441,7 +586,7 @@ function restoreSession(
       puzzleDefaults: config.puzzleDefaults,
     },
   );
-  return { repo, atoms, summaries: prepared.summaries, machine };
+  return { repo, atoms, machine };
 }
 
 function planOf(repo: RepoSnapshot, config: LearningConfig) {
@@ -607,6 +752,10 @@ function stateOf(running: RunningSession): JsonObject {
     puzzleIndex: machine.progress.puzzleIndex,
     puzzleCount: machine.progress.puzzleCount,
     plan: running.plan as unknown as JsonValue,
+    materials: materialRefsOfAtom(
+      machine.atom,
+      running.repo,
+    ) as unknown as JsonValue,
   };
 }
 
@@ -641,7 +790,7 @@ function createSessionInternal(
   const session = sessionJson === null || sessionJson === undefined ||
       sessionJson === ""
     ? startSession(repo, config, prepared, seed ?? undefined)
-    : restoreSession(repo, config, sessionJson, prepared);
+    : restoreSession(repo, config, sessionJson);
 
   const handle = handleFor();
   const running: RunningSession = {
@@ -701,7 +850,9 @@ function submitInternal(handle: string, interactionJson: string): string {
   const outcome = running.session.machine.reportInteraction(
     interaction as never,
   );
-  running.plan = planFromSummaries(running.session.summaries, running.config);
+  // 重新从 repo.algodata（含本次写穿）做一次轻量摘要，保证 PLAN 数字不过期。
+  // summarizeRepo/materializeAtoms 是两批 Electron，不能复用旧摘要。
+  running.plan = prepareSummary(running.repo, running.config).plan;
   return ok({
     outcome,
     state: stateOf(running),
@@ -715,7 +866,7 @@ function debugRateInternal(handle: string, ratingValue: unknown): string {
   const running = requireSession(handle);
   const rating = validateRating(ratingValue);
   running.session.machine.report(rating);
-  running.plan = planFromSummaries(running.session.summaries, running.config);
+  running.plan = prepareSummary(running.repo, running.config).plan;
   return ok({
     rating,
     state: stateOf(running),
@@ -789,6 +940,15 @@ const bridge = {
     limit?: number | null,
   ): string {
     return wrap(() => getOverview(repoJson, configJson, algodataJson, limit));
+  },
+  inspectRepo(repoJson: string): string {
+    return wrap(() => inspectRepoInternal(repoJson));
+  },
+  materialIndex(repoJson: string): string {
+    return wrap(() => materialIndexInternal(repoJson));
+  },
+  materialText(repoJson: string, name: string): string {
+    return wrap(() => materialTextInternal(repoJson, name));
   },
   createSession(
     repoJson: string,

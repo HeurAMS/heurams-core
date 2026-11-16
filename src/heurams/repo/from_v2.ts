@@ -9,6 +9,12 @@
 import type { JsonObject } from "../core/mod.ts";
 import type { PuzzleSource } from "../puzzles/ir.ts";
 import { assertNoLegacyTemplates } from "./legacy_guard.ts";
+import {
+  type MaterialFile,
+  materialMimeByName,
+  type MaterialsMap,
+  validateMaterialsMap,
+} from "./materials.ts";
 import { decodeAlgodataFile, sealRepoSnapshot } from "./snapshot.ts";
 import { parseTomlObject } from "./toml_util.ts";
 import {
@@ -28,6 +34,11 @@ export interface V2RepoTexts {
   algodata?: Uint8Array | null;
   /** puzzles/*.lisp 源（可选） */
   puzzles?: readonly PuzzleSource[] | null;
+  /**
+   * materials/ 目录里的附带资料（材料名 → 文本；mime 由扩展名决定）。
+   * 没有 materials/ 目录时省略或传 null。
+   */
+  materials?: Readonly<Record<string, string>> | null;
 }
 
 /** 把 v2 源文件文本解析成 RepoSnapshot */
@@ -55,6 +66,7 @@ export function snapshotFromV2Texts(texts: V2RepoTexts): RepoSnapshot {
     : decodeAlgodataFile(texts.algodata);
 
   const puzzles = normalizePuzzleSources(texts.puzzles);
+  const materials = normalizeMaterialTexts(texts.materials);
 
   assertNoLegacyTemplates(typedef, "typedef");
   assertNoLegacyTemplates(schedule, "schedule");
@@ -64,7 +76,7 @@ export function snapshotFromV2Texts(texts: V2RepoTexts): RepoSnapshot {
   for (const [ident, data] of algodata) {
     assertNoLegacyTemplates(data, `algodata.${ident}`);
   }
-  return sealRepoSnapshot({
+  const content = {
     formatVersion: REPO_FORMAT_VERSION,
     manifest,
     typedef,
@@ -72,7 +84,30 @@ export function snapshotFromV2Texts(texts: V2RepoTexts): RepoSnapshot {
     payload,
     puzzles,
     algodata,
-  });
+    ...(materials === undefined ? {} : { materials }),
+  };
+  return sealRepoSnapshot(content);
+}
+
+/** 材料名 → 文本 的输入规范化成 MaterialFile 映射（空输入视同没有材料） */
+function normalizeMaterialTexts(
+  input: Readonly<Record<string, string>> | null | undefined,
+): MaterialsMap | undefined {
+  if (input === null || input === undefined) return undefined;
+  const names = Object.keys(input);
+  if (names.length === 0) return undefined;
+  const materials: MaterialsMap = {};
+  for (const name of names) {
+    const mime = materialMimeByName(name);
+    if (mime === null) {
+      throw new RepoError(
+        "不支持的资料扩展名: " + name + "（仅支持 .md / .txt）",
+      );
+    }
+    const material: MaterialFile = { mime, text: input[name] };
+    materials[name] = material;
+  }
+  return validateMaterialsMap(materials);
 }
 
 /** 校验/复制 puzzle 源列表 */

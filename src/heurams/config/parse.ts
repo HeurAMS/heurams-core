@@ -6,6 +6,8 @@
  * - `createLearningConfig`：程序内构造（默认值 + Partial 覆盖，立即校验）；
  * - `parseLearningConfig`：解析外部 JSON 对象（严格：类型/范围/未知字段全部报错，
  *   缺省字段回落默认值），返回全新对象；
+ * - `parseLearningConfigWithBase`：同上，但缺省字段回落到调用方给的 base；
+ *   `puzzleDefaults` 与 base 深合并（文件值优先）；
  * - `mergeLearningConfig`：在已有配置上做增量覆盖，`puzzleDefaults` 深合并。
  *
  * 校验统一抛 {@link ConfigError}，`message` 带字段路径、`path` 保留裸路径。
@@ -99,6 +101,27 @@ export function parseLearningConfig(value: unknown): LearningConfig {
 }
 
 /**
+ * 以 `base` 为缺省值严格解析外部配置
+ *
+ * 与 {@link parseLearningConfig} 相同的严格校验，但缺省字段回落到 `base`：
+ *
+ * - `algorithm` / `scheduledNew` / `selection` 缺失时沿用 `base`；
+ * - `puzzleDefaults` 缺失时深拷贝 `base.puzzleDefaults`，出现时与 `base`
+ *   **深合并**（文件里的键优先）——这样只写部分 puzzle 默认值的配置文件不会
+ *   丢掉 base 里的其它默认值。
+ *
+ * `base` 必须是已经过校验的配置（如 {@link createLearningConfig} 的返回值）。
+ *
+ * @throws {ConfigError} 结构非法或字段校验失败时（错误带字段路径）
+ */
+export function parseLearningConfigWithBase(
+  value: unknown,
+  base: LearningConfig,
+): LearningConfig {
+  return normalizeLearningConfig(value, base, { mergePuzzleDefaults: true });
+}
+
+/**
  * 在已有配置上做增量覆盖
  *
  * 语义：
@@ -160,6 +183,17 @@ export function mergeLearningConfig(
 // 整体规范化
 // ============================================================================
 
+/** 规范化选项 */
+interface NormalizeOptions {
+  /**
+   * 输入里的 `puzzleDefaults` 是否与 `base.puzzleDefaults` 深合并。
+   *
+   * 默认 false（沿用 `base` 的缺省语义：出现即整体替换）；只有
+   * {@link parseLearningConfigWithBase} 与 demo 配置加载需要保留 base 的默认值。
+   */
+  mergePuzzleDefaults?: boolean;
+}
+
 /**
  * 把任意输入规范化成合法配置
  *
@@ -169,6 +203,7 @@ export function mergeLearningConfig(
 function normalizeLearningConfig(
   value: unknown,
   base: LearningConfig,
+  options: NormalizeOptions = {},
 ): LearningConfig {
   const record = requireConfigObject(value);
 
@@ -192,9 +227,15 @@ function normalizeLearningConfig(
     base.selection,
     scheduledNew,
   );
-  const puzzleDefaults = record["puzzleDefaults"] === undefined
+  const rawPuzzleDefaults = record["puzzleDefaults"];
+  const puzzleDefaults = rawPuzzleDefaults === undefined
     ? cloneJsonObject(base.puzzleDefaults)
-    : requireJsonObject(record["puzzleDefaults"], "puzzleDefaults");
+    : options.mergePuzzleDefaults === true
+    ? mergeJsonObjects(
+      base.puzzleDefaults,
+      requireJsonObject(rawPuzzleDefaults, "puzzleDefaults"),
+    )
+    : requireJsonObject(rawPuzzleDefaults, "puzzleDefaults");
 
   return { version, algorithm, scheduledNew, selection, puzzleDefaults };
 }

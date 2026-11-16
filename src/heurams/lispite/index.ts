@@ -86,8 +86,11 @@ export {
  * ```
  */
 export class Lispite {
-  /** 全局环境 (含标准库) */
-  readonly globalEnvironment: Environment;
+  /** 全局环境 (含标准库)；每次 reset() 会替换成新实例 */
+  #globalEnvironment: Environment;
+
+  /** 构造时传入的宿主绑定，reset() 时重新安装 */
+  readonly #initialBindings: Record<string, LispiteValue>;
 
   /**
    * 构造解释器
@@ -95,7 +98,25 @@ export class Lispite {
    * @param bindings 初始宿主绑定
    */
   constructor(bindings: Record<string, LispiteValue> = {}) {
-    this.globalEnvironment = createGlobalEnvironment(bindings);
+    this.#initialBindings = { ...bindings };
+    this.#globalEnvironment = createGlobalEnvironment(bindings);
+  }
+
+  /** 当前全局环境 (只读；reset() 后引用会变化，请勿长期缓存) */
+  get globalEnvironment(): Environment {
+    return this.#globalEnvironment;
+  }
+
+  /**
+   * 重置全局环境
+   *
+   * 丢弃当前全局环境里的一切绑定（包括模板里的 `define` / `set!`），重新安装
+   * 标准库与构造时的宿主绑定。用于需要"每次求值互不污染"的宿主（如内容模板
+   * expander）：模板来自外部内容包，属于不可信输入，不能让它改写内置过程或
+   * 给后续模板留下变量。
+   */
+  reset(): void {
+    this.#globalEnvironment = createGlobalEnvironment(this.#initialBindings);
   }
 
   /**

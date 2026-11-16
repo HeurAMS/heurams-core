@@ -92,7 +92,9 @@ deno task lispite:test
 | `Ctrl-L`                                       | 清屏并重绘当前行                 |
 
 - 单次求值默认 1,000,000 步 / 10,000 ms 预算：TCO 让死循环合法存在，
-  没有预算会直接卡死终端；
+  没有预算会直接卡死终端；循环型内建过程（`range` / `map` / `filter` / `reduce`
+  / `append` / `string-split` / `string-replace` 等）内部也按 元素数调用
+  `chargeStep`，不能靠一次内建调用绕过步数上限；
 - 结果按 write 风格渲染（字符串带引号），字典渲染为 `{key: value}`。
 
 ## 尚未实现的原语（规划）

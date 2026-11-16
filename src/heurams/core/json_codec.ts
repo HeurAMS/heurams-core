@@ -93,7 +93,10 @@ export function decodeText(text: string): JsonValue {
   } catch (cause) {
     throw new CodecError("不是有效的 JSON 文本", { cause });
   }
-  if (!text.includes('"$num"') && !text.includes('"$obj"')) {
+  if (
+    !text.includes('"$num"') && !text.includes('"$obj"') &&
+    !text.includes("\\u")
+  ) {
     return parsed as JsonValue;
   }
   return fromWire(parsed);

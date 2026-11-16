@@ -11,8 +11,8 @@
  *
  * 支持两种布局（`layout`）：
  *
- * - `"source"`：v2 源文件（manifest/typedef/schedule/payload.toml + algodata.json），
- *   适合开发/可编辑仓库；
+ * - `"source"`：v2 源文件（manifest/typedef/schedule/payload.toml + algodata.json +
+ *   可选的 puzzles/*.lisp + materials/*.md/*.txt），适合开发/可编辑仓库；
  * - `"snapshot"`：编译产物（`repo.snapshot.json` + algodata.json），适合只分发
  *   内容的浏览器场景、不解析 TOML；
  * - `"auto"`（默认）：有 `manifest.toml` 就当 source，否则有 `repo.snapshot.json`
@@ -33,6 +33,8 @@ import {
 } from "./snapshot.ts";
 import { V2_FILE_NAMES } from "./paths.ts";
 import { snapshotFromV2Texts } from "./from_v2.ts";
+import { isValidMaterialName, MATERIAL_EXTENSIONS } from "./materials.ts";
+import type { PuzzleSource } from "../puzzles/ir.ts";
 import { type V2RepoFiles } from "./to_v2.ts";
 import {
   type AlgodataEntry,
@@ -79,6 +81,12 @@ export interface OpfsFileHandleLike {
   createSyncAccessHandle?(): Promise<OpfsSyncAccessHandleLike>;
 }
 
+/** 目录条目（FileSystemHandle 的最小子集，只需名字与类型） */
+export interface OpfsDirectoryEntryLike {
+  readonly name: string;
+  readonly kind: "file" | "directory";
+}
+
 /** 最小目录句柄（FileSystemDirectoryHandle 结构兼容） */
 export interface OpfsDirectoryHandleLike {
   getFileHandle(
@@ -89,6 +97,13 @@ export interface OpfsDirectoryHandleLike {
     name: string,
     options?: { create?: boolean },
   ): Promise<OpfsDirectoryHandleLike>;
+  /**
+   * 目录枚举（FileSystemDirectoryHandle.values() 的结构子集）。
+   *
+   * 部分嵌入式/测试句柄没有枚举能力：此时 source 布局按"没有 puzzles/"处理，
+   * 不抛错（但也就读不到 puzzles，指纹会相应地只覆盖其余内容）。
+   */
+  values?(): AsyncIterableIterator<OpfsDirectoryEntryLike>;
 }
 
 /** OPFS 仓库布局 */
@@ -148,19 +163,25 @@ export class OpfsRepoStore implements RepoStore {
   }
 
   async #loadSource(): Promise<RepoSnapshot> {
-    const [manifest, typedef, schedule, payload, algodata] = await Promise.all([
-      readTextFile(this.directory, V2_FILE_NAMES.manifest),
-      readTextFile(this.directory, V2_FILE_NAMES.typedef),
-      readTextFile(this.directory, V2_FILE_NAMES.schedule),
-      readTextFile(this.directory, V2_FILE_NAMES.payload),
-      readOptionalBytes(this.directory, V2_FILE_NAMES.algodata),
-    ]);
+    const [manifest, typedef, schedule, payload, algodata, puzzles, materials] =
+      await Promise
+        .all([
+          readTextFile(this.directory, V2_FILE_NAMES.manifest),
+          readTextFile(this.directory, V2_FILE_NAMES.typedef),
+          readTextFile(this.directory, V2_FILE_NAMES.schedule),
+          readTextFile(this.directory, V2_FILE_NAMES.payload),
+          readOptionalBytes(this.directory, V2_FILE_NAMES.algodata),
+          readPuzzleSources(this.directory),
+          readMaterialTexts(this.directory),
+        ]);
     return snapshotFromV2Texts({
       manifest,
       typedef,
       schedule,
       payload,
       algodata,
+      puzzles,
+      materials,
     });
   }
 
@@ -265,6 +286,8 @@ export async function writeOpfsSource(
     writeText(directory, V2_FILE_NAMES.payload, files.payload),
     writeFile(directory, V2_FILE_NAMES.algodata, files.algodata),
     writeFile(directory, V2_FILE_NAMES.snapshot, files.snapshot),
+    writePuzzleSources(directory, files.puzzles),
+    writeMaterialTexts(directory, files.materials),
   ]);
 }
 
@@ -334,6 +357,194 @@ async function readOptionalBytes(
     if (isNotFoundError(error)) return null;
     throw wrapError(`读取文件`, name, error);
   }
+}
+
+/** 取可选子目录；目录不存在或句柄不支持目录 API 时返回 null */
+async function getOptionalDirectory(
+  directory: OpfsDirectoryHandleLike,
+  name: string,
+): Promise<OpfsDirectoryHandleLike | null> {
+  const getDirectoryHandle = directory.getDirectoryHandle?.bind(directory);
+  if (getDirectoryHandle === undefined) return null;
+  try {
+    return await getDirectoryHandle(name);
+  } catch (error) {
+    if (isNotFoundError(error)) return null;
+    throw wrapError(`读取目录`, name, error);
+  }
+}
+
+/** 读取 puzzles/*.lisp（没有该目录/句柄不能枚举时返回空数组；按文件名排序） */
+async function readPuzzleSources(
+  directory: OpfsDirectoryHandleLike,
+): Promise<PuzzleSource[]> {
+  const puzzleDirectory = await getOptionalDirectory(
+    directory,
+    V2_FILE_NAMES.puzzles,
+  );
+  if (puzzleDirectory === null) return [];
+
+  const files = await listPuzzleFileNames(puzzleDirectory);
+  return await Promise.all(
+    files.map(async (file) => {
+      const name = file.slice(0, -V2_FILE_NAMES.puzzleExtension.length);
+      if (name.length === 0) {
+        throw new RepoError(`非法的 puzzle 文件名: ${file}`);
+      }
+      return {
+        name,
+        source: await readTextFile(puzzleDirectory, file),
+      };
+    }),
+  );
+}
+
+/** 枚举目录里的 .lisp 文件名（按名字排序保证 contentHash 确定性） */
+async function listPuzzleFileNames(
+  directory: OpfsDirectoryHandleLike,
+): Promise<string[]> {
+  const values = directory.values?.bind(directory);
+  if (values === undefined) return [];
+  const names: string[] = [];
+  try {
+    for await (const entry of values()) {
+      if (entry.kind !== "file") continue;
+      if (!entry.name.endsWith(V2_FILE_NAMES.puzzleExtension)) continue;
+      names.push(entry.name);
+    }
+  } catch (error) {
+    throw wrapError(`枚举 puzzle 目录`, V2_FILE_NAMES.puzzles, error);
+  }
+  return names.sort();
+}
+
+/** 写入 puzzles/<name>.lisp（puzzles 为空时不创建目录） */
+async function writePuzzleSources(
+  directory: OpfsDirectoryHandleLike,
+  puzzles: Record<string, string>,
+): Promise<void> {
+  const names = Object.keys(puzzles).sort();
+  if (names.length === 0) return;
+
+  const getDirectoryHandle = directory.getDirectoryHandle?.bind(directory);
+  if (getDirectoryHandle === undefined) {
+    throw new RepoError(
+      `写入 ${V2_FILE_NAMES.puzzles}/ 失败: 目录句柄不支持 getDirectoryHandle`,
+    );
+  }
+
+  let puzzleDirectory: OpfsDirectoryHandleLike;
+  try {
+    puzzleDirectory = await getDirectoryHandle(V2_FILE_NAMES.puzzles, {
+      create: true,
+    });
+  } catch (error) {
+    throw wrapError(`创建 puzzle 目录`, V2_FILE_NAMES.puzzles, error);
+  }
+
+  await Promise.all(
+    names.map(async (name) => {
+      if (
+        name.length === 0 || name.includes("/") || name.includes("\\") ||
+        name.includes("..")
+      ) {
+        throw new RepoError(`非法的 puzzle 名（不能当文件名）: ${name}`);
+      }
+      await writeText(
+        puzzleDirectory,
+        `${name}${V2_FILE_NAMES.puzzleExtension}`,
+        puzzles[name],
+      );
+    }),
+  );
+}
+
+/**
+ * 读取 materials/*.md、*.txt（没有该目录/句柄不能枚举时返回空对象；按文件名排序）
+ *
+ * 其它扩展名忽略；非法的材料名直接报错（材料名会进 ref 语法，不能含糊）。
+ */
+async function readMaterialTexts(
+  directory: OpfsDirectoryHandleLike,
+): Promise<Record<string, string>> {
+  const materialDirectory = await getOptionalDirectory(
+    directory,
+    V2_FILE_NAMES.materials,
+  );
+  if (materialDirectory === null) return {};
+
+  const files = await listMaterialFileNames(materialDirectory);
+  const materials: Record<string, string> = {};
+  for (const file of files) {
+    if (!isValidMaterialName(file)) {
+      throw new RepoError("非法的材料文件名: " + file);
+    }
+    materials[file] = await readTextFile(materialDirectory, file);
+  }
+  return materials;
+}
+
+/** 枚举目录里的 .md / .txt 文件名（排序保证 contentHash 确定性） */
+async function listMaterialFileNames(
+  directory: OpfsDirectoryHandleLike,
+): Promise<string[]> {
+  const values = directory.values?.bind(directory);
+  if (values === undefined) return [];
+  const names: string[] = [];
+  try {
+    for await (const entry of values()) {
+      if (entry.kind !== "file") continue;
+      const lower = entry.name.toLowerCase();
+      if (
+        !MATERIAL_EXTENSIONS.some((extension) => lower.endsWith(extension))
+      ) {
+        continue;
+      }
+      names.push(entry.name);
+    }
+  } catch (error) {
+    throw wrapError(
+      "枚举 materials 目录",
+      V2_FILE_NAMES.materials,
+      error,
+    );
+  }
+  return names.sort();
+}
+
+/** 写入 materials/<name>（没有材料时不创建目录） */
+async function writeMaterialTexts(
+  directory: OpfsDirectoryHandleLike,
+  materials: Record<string, string>,
+): Promise<void> {
+  const names = Object.keys(materials).sort();
+  if (names.length === 0) return;
+
+  const getDirectoryHandle = directory.getDirectoryHandle?.bind(directory);
+  if (getDirectoryHandle === undefined) {
+    throw new RepoError(
+      "写入 " + V2_FILE_NAMES.materials +
+        "/ 失败: 目录句柄不支持 getDirectoryHandle",
+    );
+  }
+
+  let materialDirectory: OpfsDirectoryHandleLike;
+  try {
+    materialDirectory = await getDirectoryHandle(V2_FILE_NAMES.materials, {
+      create: true,
+    });
+  } catch (error) {
+    throw wrapError("创建 materials 目录", V2_FILE_NAMES.materials, error);
+  }
+
+  await Promise.all(
+    names.map(async (name) => {
+      if (!isValidMaterialName(name)) {
+        throw new RepoError("非法的材料名（不能当文件名）: " + name);
+      }
+      await writeText(materialDirectory, name, materials[name]);
+    }),
+  );
 }
 
 async function writeText(

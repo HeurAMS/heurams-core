@@ -62,14 +62,23 @@ export interface LearningMachineOptions {
   /**
    * 仓库内容指纹（可选，由 repo 层注入）
    *
-   * 机器层只保存/回传，不做语义判断；恢复时的比对由 repo/session 层负责。
+   * - `create` 时直接保存进会话；
+   * - `fromSnapshot` 时若提供，则与快照里的 `repoContentHash` 比对：不一致抛
+   *   {@link MachineError}；快照没有记录指纹（旧快照）时采用该值。
+   *
+   * 机器层仍只把它当不透明字符串，不解析仓库内容。
    */
   contentHash?: string;
   /** Lisp 谜题库（repo/puzzles/*.lisp）；缺省为空库（仍支持 legacy __origin__） */
   puzzles?: PuzzleLibrary;
   /** 谜题默认值（Lisp DSL 的 `default` 绑定） */
   puzzleDefaults?: JsonObject;
-  /** 会话随机种子；缺省自动生成，快照里保存 */
+  /**
+   * 会话随机种子；缺省自动生成，快照里保存
+   *
+   * `fromSnapshot` 时若提供：快照有 seed 且不同 → {@link MachineError}；
+   * 快照缺 seed（旧快照）→ 采用该值。
+   */
   seed?: string;
 }
 
@@ -138,8 +147,16 @@ export class LearningMachine {
   /**
    * 从快照恢复
    *
+   * 快照自带 `repoContentHash` 与 `seed`；调用方还可以通过 `options` 传入期望值：
+   *
+   * - `options.contentHash` 与快照记录不同 → {@link MachineError}；快照没有记录
+   *   （旧快照）时采用调用方的值；
+   * - `options.seed` 与快照 seed 不同 → {@link MachineError}；快照缺 seed
+   *   （旧快照）时采用调用方的值。
+   *
    * @param snapshot 机器快照（可由 core/json_codec 解码得到）
    * @param atomsById 由 repo 重新组装好的原子，按 ident 索引
+   * @param options 随机源 / 谜题库 / 指纹与 seed 的期望值
    */
   static fromSnapshot(
     snapshot: MachineSnapshot,
@@ -147,8 +164,11 @@ export class LearningMachine {
     options: LearningMachineOptions = {},
   ): LearningMachine {
     const raw = assertSnapshotEnvelope(snapshot);
-    const repoContentHash = normalizeRepoContentHash(raw["repoContentHash"]);
-    const seed = normalizeSeed(raw["seed"]);
+    const repoContentHash = resolveRepoContentHash(
+      raw["repoContentHash"],
+      options.contentHash,
+    );
+    const seed = resolveSeed(raw["seed"], options.seed);
 
     const router = Router.fromSnapshot(snapshot.router, atomsById);
     applyRuntimeFlags(router, snapshot.runtime, atomsById);
@@ -387,28 +407,48 @@ export class LearningMachine {
     this.#advance();
   }
 
-  /** 定位到下一个原子/队列；队列全部完成时 finalize */
+  /**
+   * 定位到下一个「有题可出」的原子/队列；队列全部完成时 finalize
+   *
+   * 展开计划为空（routes 别名在当前 puzzlesConfig 里没有定义 / 该阶段没有配置）
+   * 时不能去物化兜底的 Recognition —— 那会在原子没有 Recognition 定义时直接抛
+   * {@link PuzzleError}。正确语义与 Expander 层的「缺失定义跳过」一致：
+   *
+   * - 跳过该原子：`procession.forward(1)`，不评分、不激活、不重排；
+   * - 继续在同一个循环里找下一个原子 / 下一个阶段；
+   * - 队列全部走完 → `router.currentProcession()` 返回 null，正常 finalize。
+   */
   #advance(): void {
-    const procession = this.router.currentProcession();
-    if (procession === null) {
-      this.#procession = null;
-      this.#atom = null;
-      this.#expander = null;
-      this.#puzzle = null;
+    while (true) {
+      const procession = this.router.currentProcession();
+      if (procession === null) {
+        this.#procession = null;
+        this.#atom = null;
+        this.#expander = null;
+        this.#puzzle = null;
+        return;
+      }
+
+      const atom = procession.currentAtom;
+      if (atom === null) {
+        throw new MachineError(
+          `队列 ${procession.name} 标记为进行中但没有当前原子`,
+        );
+      }
+
+      const expander = Expander.create(atom, procession.route, this.#random);
+      if (expander.puzzles.length === 0) {
+        // 本阶段没有可物化谜题：跳过该原子，继续找下一个
+        procession.forward(1);
+        continue;
+      }
+
+      this.#procession = procession;
+      this.#atom = atom;
+      this.#expander = expander;
+      this.#puzzle = this.#materializeCurrentPuzzle();
       return;
     }
-
-    const atom = procession.currentAtom;
-    if (atom === null) {
-      throw new MachineError(
-        `队列 ${procession.name} 标记为进行中但没有当前原子`,
-      );
-    }
-
-    this.#procession = procession;
-    this.#atom = atom;
-    this.#expander = Expander.create(atom, procession.route, this.#random);
-    this.#puzzle = this.#materializeCurrentPuzzle();
   }
 
   /** 把当前计划物化成 Puzzle IR（确定性 id/seed） */
@@ -468,20 +508,52 @@ function assertSnapshotEnvelope(
   return raw;
 }
 
-/** 校验并规范化 seed（旧快照没有该字段 → 新 seed） */
-function normalizeSeed(value: unknown): string {
-  if (value === undefined || value === null) return createSeed();
+/**
+ * 校验并解析 seed
+ *
+ * 旧快照没有 seed → 优先用调用方提供的 seed，否则生成新 seed；
+ * 快照有 seed 且调用方给了不同的值 → 抛错（避免静默恢复成另一个随机序列）。
+ */
+function resolveSeed(value: unknown, override: string | undefined): string {
+  if (
+    override !== undefined &&
+    (typeof override !== "string" || override.length === 0)
+  ) {
+    throw new MachineError("options.seed 必须是非空字符串");
+  }
+  if (value === undefined || value === null) return override ?? createSeed();
   if (typeof value !== "string" || value.length === 0) {
     throw new MachineError("快照 seed 必须是非空字符串");
+  }
+  if (override !== undefined && override !== value) {
+    throw new MachineError(
+      `快照 seed 与 options.seed 不一致: "${value}" vs "${override}"`,
+    );
   }
   return value;
 }
 
-/** 校验并规范化 repoContentHash（旧快照没有该字段 → null） */
-function normalizeRepoContentHash(value: unknown): string | null {
-  if (value === undefined || value === null) return null;
+/**
+ * 校验并解析 repoContentHash
+ *
+ * 旧快照没有指纹 → 采用调用方提供的值（没有则 null）；
+ * 快照有指纹且调用方给了不同的值 → 抛错（防止把旧进度套到另一份仓库上）。
+ */
+function resolveRepoContentHash(
+  value: unknown,
+  override: string | undefined,
+): string | null {
+  if (override !== undefined && typeof override !== "string") {
+    throw new MachineError("options.contentHash 必须是字符串");
+  }
+  if (value === undefined || value === null) return override ?? null;
   if (typeof value !== "string") {
     throw new MachineError("快照 repoContentHash 必须是字符串或 null");
+  }
+  if (override !== undefined && override !== value) {
+    throw new MachineError(
+      `快照 repoContentHash 与 options.contentHash 不一致: "${value}" vs "${override}"`,
+    );
   }
   return value;
 }

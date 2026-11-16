@@ -4,6 +4,8 @@
  * 仓库源文件用 TOML（作者体验好），但内核只认纯 `JsonValue`。这里负责：
  * - `@std/toml.parse` 之后把值正规化成 JsonValue；
  * - 明确拒绝 TOML 日期（会解析成 `Date`，没有无损的 JSON 表示）；
+ * - 写回前深度校验"TOML 可表示"：`null` / `undefined` / 非有限数字直接抛
+ *   {@link RepoError}（TOML 没有 null；静默丢字段会写出坏仓库）；
  * - `stringify` 后统一换行/去前导空行，便于写文件与 diff。
  * @module
  */
@@ -30,10 +32,54 @@ export function parseTomlObject(text: string, source: string): JsonObject {
   return normalized;
 }
 
-/** 把 JSON 对象序列化成 TOML 文本（保留结尾换行，去掉前导空行） */
+/**
+ * 把 JSON 对象序列化成 TOML 文本（保留结尾换行，去掉前导空行）
+ *
+ * @throws RepoError 值里有 TOML 无法表示的成员（null/undefined/非有限数字等），
+ *   错误信息带字段路径；绝不静默丢弃字段。
+ */
 export function stringifyTomlObject(value: JsonObject): string {
+  assertTomlRepresentable(value, "");
   const text = stringify(value as Record<string, unknown>);
   return `${text.replace(/^\n+/, "").trimEnd()}\n`;
+}
+
+/**
+ * 深度校验值能否无损写成 TOML
+ *
+ * TOML 没有 null，@std/toml 对 null 的序列化行为不可靠（会静默丢字段）；
+ * `NaN` / `±Infinity` 也不是 TOML 数据模型的常规值，写出来无法保证再解析。
+ */
+function assertTomlRepresentable(value: unknown, path: string): void {
+  const where = path === "" ? "(根对象)" : path;
+  if (value === null) {
+    throw new RepoError(`TOML 无法表示 null: ${where}`);
+  }
+  if (value === undefined) {
+    throw new RepoError(`TOML 无法表示 undefined: ${where}`);
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new RepoError(`TOML 无法表示非有限数字: ${where}`);
+    }
+    return;
+  }
+  if (typeof value === "string" || typeof value === "boolean") return;
+  if (Array.isArray(value)) {
+    value.forEach((item, index) =>
+      assertTomlRepresentable(item, `${path}[${index}]`)
+    );
+    return;
+  }
+  if (isPlainObject(value)) {
+    for (const [key, item] of Object.entries(value)) {
+      assertTomlRepresentable(item, path === "" ? key : `${path}.${key}`);
+    }
+    return;
+  }
+  throw new RepoError(
+    `TOML 无法表示 ${typeof value} 值: ${where}`,
+  );
 }
 
 /** TOML parse 结果 → JsonValue；日期 / 未知值明确报错 */

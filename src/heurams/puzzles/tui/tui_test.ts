@@ -32,6 +32,7 @@ import { PuzzleLibrary } from "../library.ts";
 import { materializePuzzle } from "../materialize.ts";
 import {
   DenoTerminal,
+  renderPuzzleFrame,
   runPuzzleTui,
   stripAnsi,
   type TuiTerminal,
@@ -688,6 +689,32 @@ Deno.test("TUI reveal：after-submit 在判分后自动展开", async () => {
 // ============================================================================
 // 降级 / 健壮性
 // ============================================================================
+
+Deno.test("TUI 渲染: 非法 role 等未知样式值安全降级，不产生 undefinedm", () => {
+  const view = {
+    type: "column",
+    children: [
+      { type: "text", text: "未知角色的文本", role: "fancy" },
+      { type: "text", text: "正常提示", role: "hint" },
+    ],
+  } as unknown as ViewNode;
+  const instance = customInstance(view, { mode: "self" });
+  const frame = renderPuzzleFrame(instance, {
+    width: 80,
+    color: true,
+    phase: "input",
+    focusIndex: 0,
+    values: new Map(),
+    choices: new Map(),
+    ratings: new Map(),
+  });
+
+  assert(!frame.includes("undefinedm"), "不应产出 undefined SGR 参数");
+  assert(!frame.includes("\x1b[undefined"));
+  // 非法 role 按纯文本输出，合法 role 仍正常着色
+  assertStringIncludes(stripAnsi(frame), "未知角色的文本");
+  assertStringIncludes(frame, "\x1b[33m正常提示\x1b[0m");
+});
 
 Deno.test("TUI 未知节点降级为文本，不影响整帧渲染", async () => {
   const unknownNode = {

@@ -4,6 +4,9 @@
 运行时与跨端只认 **RepoSnapshot**（纯 `JsonValue`）；用户状态 `algodata` 用
 JSON/codec 字节。
 
+> 作者工作流（`repo init/lint/inspect/pack/preview`、ref 与材料写法、lint
+> 规则表）见 [AUTHORING.md](./AUTHORING.md)。
+
 ```
 repo-v2/
   manifest.toml        format_version = 2 + title/package/author/desc
@@ -11,6 +14,7 @@ repo-v2/
   schedule.toml        schedule = [...] + [routes]
   payload.toml         每条内容一个 [[unit]]，顺序即文件顺序
   puzzles/             可选：Lisp 谜题定义（<name>.lisp，见 ../puzzles/README.md）
+  materials/           可选：附带资料（<材料名>.md / .txt，见下）
   algodata.json        唯一可变状态（core/json_codec 编码）
   repo.snapshot.json   编译产物：整个 RepoSnapshot（浏览器 OPFS / RPC 可直接读）
 ```
@@ -32,7 +36,49 @@ keyword_note = { "临安" = "南宋都城, 今杭州", "霁" = "雨后或雪后�
   也不会重排）；
 - `ident` 全局唯一；内容字段放在 `[unit.data]` 下，避免与 `ident` 冲突；
 - payload 必须是 TOML 能表达的数据：不能有 `null`；日期请写字符串（TOML
-  日期类型会被拒绝）。
+  日期类型会被拒绝）。写回 v2 源文件前 `stringifyTomlObject` 会深度校验， 遇到
+  `null` / `undefined` / 非有限数字（`NaN`、`±Infinity`）直接抛 `RepoError`
+  并带字段路径，**不会**静默丢字段（例如 `{ a = null }` 不再变成 空表 `[a]`）。
+
+## 附带资料（materials）
+
+材料是随内容包分发的独立可阅读文件（目前只支持 `.md` / `.txt`），放在
+`materials/` 目录下，文件名即材料名：
+
+```text
+repo-v2/
+  materials/
+    教材.txt
+    笔记.md
+```
+
+- 文件按纯文本存；mime 由扩展名决定（`.md` → `text/markdown`，`.txt` →
+  `text/plain`），快照里是 `materials: Record<string, { mime, text, meta? }>`；
+- 单文件 ≤ 2 MiB、总大小 ≤ 16 MiB（UTF-8 字节）；
+- 材料名不能包含 `@ ＠ , ~ [ ] / \`，也不能有首尾空白；
+- `RepoSnapshot.materials` 是可选字段：老内容包没有它时 contentHash 不变，
+  只有**非空** materials 才纳入指纹；
+- `inspectRepo` 会严格校验材料名/mime/大小与所有 payload 里的 `ref`
+  （材料存在、区间不越界），非法即 `BAD_REPO`；运行时（`materialIndex` /
+  `state.materials`）则跳过坏引用并给出 warnings，不崩会话。
+
+### ref 语法与区间语义
+
+单元 payload 用保留键 `ref` 引用材料区间，支持三种写法：
+
+```jsonc
+"[133:35~135:39,155:22~156:99]@教材.txt"      // 单材料、多区间
+["[1:1~2:3]@教材.txt", "[10:1~10:5]@笔记.md"]  // 多材料
+{ "material": "教材.txt", "ranges": ["133:35~135:39"], "meta": { "label": "重点" } }
+```
+
+- `@` 也可以写全角 `＠`；
+- 行/列都是 **1-based**；行按 `\n` 切分（兼容 `\r\n`，行内容不含 `\r`）；
+- 列按 **UTF-16 code unit** 计（与 JS/Dart 字符串下标一致，emoji 占 2 列）；
+- 区间**半开** `[start, end)`，允许跨行；多区间/多材料沿用数组顺序；
+- 对象形式的 `meta` 会随 `materialIndex` 原样返回（UI 标注用）；
+- 运行时解析出的区间带 UTF-16 `startOffset` / `endOffset`，宿主可直接
+  `text.slice(startOffset, endOffset)` 高亮。
 
 ## 模板
 
@@ -67,8 +113,10 @@ deno run --allow-read --allow-write repo/convert_cli.ts <经典仓库目录> <v2
 
 ## contentHash（仓库身份）
 
-- `RepoSnapshot.contentHash` 形如 `sha256:...`，覆盖 **manifest / typedef /
-  schedule / payload**；
+- `RepoSnapshot.contentHash` 形如 `sha256:...`，覆盖 **formatVersion / manifest
+  / typedef / schedule / payload / puzzles**（puzzles 的 name 与源码都参与；
+  按文件名排序保证确定性），以及**非空**的 materials（材料名/mime/text/meta
+  都参与；没有 materials 的老包指纹保持不变）；
 - **不覆盖 algodata**：它是唯一可变用户状态，学习过程中会变；
 - 规范化编码：对象键排序、数组保序、每个值带类型前缀，保证同一份数据不受
   TOML/JSON 序列化顺序影响；SHA-256 是纯 TypeScript 同步实现（不依赖
@@ -97,7 +145,9 @@ const resumed = await resumeRepoSessionFromStore(store, snapshot, options); // �
 类型；支持两种布局：
 
 - `source`：`manifest.toml` / `typedef.toml` / `schedule.toml` /
-  `payload.toml` + `algodata.json` （可编辑，适合开发）；
+  `payload.toml` + `algodata.json` + 可选 `puzzles/*.lisp` + 可选
+  `materials/*.md` / `*.txt`（可编辑，适合开发；没有对应目录按空处理，
+  句柄不支持目录枚举时同样按空处理）；
 - `snapshot`：`repo.snapshot.json`（编译产物）+
   `algodata.json`（只分发内容，浏览器不解析 TOML）；
 - `auto`（默认）：有 `manifest.toml` 走 source，否则有 `repo.snapshot.json` 走
@@ -234,6 +284,9 @@ const pkg = await fetchRemotePackage(
 ## 已知边界
 
 - 经典仓库只读兼容（`loadClassicRepoFromDir`），写回统一走 v2；
+- TOML 不能表示 `null`/非有限数字：写回前会校验并抛 `RepoError`（带字段路径），
+  运行时的 `Infinity`（如 NSP-0 的 `next_date`）只能走 `jsonCodec` 编码的
+  algodata/snapshot，不能进 TOML；
 - `typedef.common.puzzles` 里的模板可能需要注入谜题默认值（`puzzleDefaults`），
   与经典 config 的 `interface.puzzles` 对应；
 - puzzle 的 IR / Lisp DSL / 前端契约见 `../puzzles/README.md`；typedef

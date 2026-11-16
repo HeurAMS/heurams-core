@@ -409,7 +409,11 @@ function renderNode(node: ViewNode, context: RenderContext): void {
 }
 
 function renderText(node: TextViewNode, context: RenderContext): void {
-  const style = node.role !== undefined ? ROLE_STYLES[node.role] : "plain";
+  // 未知 role（手工构造/未来 IR 的非法枚举）降级为 plain，避免生成
+  // \x1b[undefinedm 之类的非法 ANSI；IR 校验层会先拒绝，这里只是渲染兜底。
+  const style = node.role !== undefined
+    ? ROLE_STYLES[node.role] ?? "plain"
+    : "plain";
   for (const line of node.text.split(/\r?\n/)) pushText(context, line, style);
 }
 
@@ -870,6 +874,11 @@ function paintLine(line: StyledLine, color: boolean): string {
       continue;
     }
     const code = STYLE_CODES[segment.style];
+    // 未知样式值：按纯文本输出，绝不产出 "undefined" SGR 参数
+    if (code === undefined) {
+      output += text;
+      continue;
+    }
     output += `\x1b[${code}m${text}\x1b[0m`;
   }
   return output;

@@ -13,8 +13,9 @@ import {
   snapshotFromClassicTexts,
 } from "./from_classic.ts";
 import { snapshotFromV2Texts, type V2RepoTexts } from "./from_v2.ts";
-import { v2FilesFromSnapshot } from "./to_v2.ts";
+import { v2FilesFromSnapshot, type V2RepoFiles } from "./to_v2.ts";
 import { CLASSIC_FILE_NAMES, V2_FILE_NAMES } from "./paths.ts";
+import { isValidMaterialName, MATERIAL_EXTENSIONS } from "./materials.ts";
 import {
   type AlgodataEntry,
   RepoError,
@@ -75,14 +76,59 @@ export async function readV2RepoTexts(directory: string): Promise<V2RepoTexts> {
     payload,
     algodata,
     puzzles: await readPuzzleSources(directory),
+    materials: await readMaterialTexts(directory),
   };
+}
+
+/**
+ * 读取 materials/*.md、*.txt（没有该目录时返回空对象；按文件名排序保证确定性）
+ *
+ * 其它扩展名的文件会被忽略（附带资料目前只支持 .md / .txt）。
+ */
+async function readMaterialTexts(
+  directory: string,
+): Promise<Record<string, string>> {
+  const materialDirectory = pathJoin(directory, V2_FILE_NAMES.materials);
+  let entries: Deno.DirEntry[];
+  try {
+    entries = [];
+    for await (const entry of Deno.readDir(materialDirectory)) {
+      entries.push(entry);
+    }
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return {};
+    throw new RepoError("读取 materials 目录失败: " + materialDirectory, {
+      cause: error,
+    });
+  }
+
+  const files = entries
+    .filter((entry) =>
+      entry.isFile &&
+      MATERIAL_EXTENSIONS.some((extension) =>
+        entry.name.toLowerCase().endsWith(extension)
+      )
+    )
+    .map((entry) => entry.name)
+    .sort();
+
+  const materials: Record<string, string> = {};
+  for (const file of files) {
+    if (!isValidMaterialName(file)) {
+      throw new RepoError("非法的材料文件名: " + file);
+    }
+    materials[file] = await Deno.readTextFile(
+      pathJoin(materialDirectory, file),
+    );
+  }
+  return materials;
 }
 
 /** 读取 puzzles/*.lisp（没有该目录时返回空数组；按文件名排序保证确定性） */
 async function readPuzzleSources(
   directory: string,
 ): Promise<PuzzleSource[]> {
-  const puzzleDirectory = pathJoin(directory, "puzzles");
+  const puzzleDirectory = pathJoin(directory, V2_FILE_NAMES.puzzles);
   let entries: Deno.DirEntry[];
   try {
     entries = [];
@@ -97,13 +143,15 @@ async function readPuzzleSources(
   }
 
   const files = entries
-    .filter((entry) => entry.isFile && entry.name.endsWith(".lisp"))
+    .filter((entry) =>
+      entry.isFile && entry.name.endsWith(V2_FILE_NAMES.puzzleExtension)
+    )
     .map((entry) => entry.name)
     .sort();
 
   return await Promise.all(
     files.map(async (file) => {
-      const name = file.slice(0, -".lisp".length);
+      const name = file.slice(0, -V2_FILE_NAMES.puzzleExtension.length);
       if (name.length === 0) {
         throw new RepoError(`非法的 puzzle 文件名: ${file}`);
       }
@@ -137,6 +185,85 @@ export interface ConvertClassicResult {
   bytes: Record<string, number>;
 }
 
+/** 写 v2 源目录的选项 */
+export interface WriteV2RepoOptions {
+  /** 是否写 `repo.snapshot.json` 编译产物（默认 true） */
+  writeSnapshotArtifact?: boolean;
+}
+
+/**
+ * 把 v2 源文件（含 `puzzles/`、`materials/`）写进目录
+ *
+ * 写文件是逐个原子的（同目录 tmp → rename），避免半截文件；目录不存在时自动创建。
+ * 返回实际写出的相对文件路径列表（用于转换报告/测试）。
+ */
+export async function writeV2RepoDir(
+  destination: string,
+  files: V2RepoFiles,
+  options: WriteV2RepoOptions = {},
+): Promise<string[]> {
+  await Deno.mkdir(destination, { recursive: true });
+
+  const written: string[] = [];
+  const writeText = async (name: string, content: string): Promise<void> => {
+    await writeFileAtomic(pathJoin(destination, name), content);
+    written.push(name);
+  };
+  await writeText(V2_FILE_NAMES.manifest, files.manifest);
+  await writeText(V2_FILE_NAMES.typedef, files.typedef);
+  await writeText(V2_FILE_NAMES.schedule, files.schedule);
+  await writeText(V2_FILE_NAMES.payload, files.payload);
+  await writeFileAtomic(
+    pathJoin(destination, V2_FILE_NAMES.algodata),
+    files.algodata,
+  );
+  written.push(V2_FILE_NAMES.algodata);
+  if (options.writeSnapshotArtifact !== false) {
+    await writeFileAtomic(
+      pathJoin(destination, V2_FILE_NAMES.snapshot),
+      files.snapshot,
+    );
+    written.push(V2_FILE_NAMES.snapshot);
+  }
+
+  const materialNames = Object.keys(files.materials).sort();
+  if (materialNames.length > 0) {
+    const materialDirectory = pathJoin(destination, V2_FILE_NAMES.materials);
+    await Deno.mkdir(materialDirectory, { recursive: true });
+    for (const name of materialNames) {
+      if (!isValidMaterialName(name)) {
+        throw new RepoError("非法的材料名（不能当文件名）: " + name);
+      }
+      const relative = V2_FILE_NAMES.materials + "/" + name;
+      await writeFileAtomic(
+        pathJoin(destination, relative),
+        files.materials[name],
+      );
+      written.push(relative);
+    }
+  }
+
+  const puzzleNames = Object.keys(files.puzzles).sort();
+  if (puzzleNames.length > 0) {
+    const puzzleDirectory = pathJoin(destination, V2_FILE_NAMES.puzzles);
+    await Deno.mkdir(puzzleDirectory, { recursive: true });
+    for (const name of puzzleNames) {
+      if (name.includes("/") || name.includes("\\") || name.includes("..")) {
+        throw new RepoError(`非法的 puzzle 名（不能当文件名）: ${name}`);
+      }
+      const relative =
+        `${V2_FILE_NAMES.puzzles}/${name}${V2_FILE_NAMES.puzzleExtension}`;
+      await writeFileAtomic(
+        pathJoin(destination, relative),
+        files.puzzles[name],
+      );
+      written.push(relative);
+    }
+  }
+
+  return written;
+}
+
 /** 转换选项 */
 export interface ConvertClassicOptions {
   /** 目标目录已存在时是否覆盖 */
@@ -162,46 +289,9 @@ export async function convertClassicRepoDir(
   if (!options.force && await exists(destination)) {
     throw new RepoError(`目标目录已存在: ${destination}（用 --force 覆盖）`);
   }
-  await Deno.mkdir(destination, { recursive: true });
-
-  const written: string[] = [];
-  const writeText = async (name: string, content: string): Promise<void> => {
-    await writeFileAtomic(pathJoin(destination, name), content);
-    written.push(name);
-  };
-  await writeText(V2_FILE_NAMES.manifest, files.manifest);
-  await writeText(V2_FILE_NAMES.typedef, files.typedef);
-  await writeText(V2_FILE_NAMES.schedule, files.schedule);
-  await writeText(V2_FILE_NAMES.payload, files.payload);
-  await writeFileAtomic(
-    pathJoin(destination, V2_FILE_NAMES.algodata),
-    files.algodata,
-  );
-  written.push(V2_FILE_NAMES.algodata);
-  if (options.writeSnapshotArtifact !== false) {
-    await writeFileAtomic(
-      pathJoin(destination, V2_FILE_NAMES.snapshot),
-      files.snapshot,
-    );
-    written.push(V2_FILE_NAMES.snapshot);
-  }
-
-  const puzzleNames = Object.keys(files.puzzles).sort();
-  if (puzzleNames.length > 0) {
-    const puzzleDirectory = pathJoin(destination, "puzzles");
-    await Deno.mkdir(puzzleDirectory, { recursive: true });
-    for (const name of puzzleNames) {
-      if (name.includes("/") || name.includes("\\") || name.includes("..")) {
-        throw new RepoError(`非法的 puzzle 名（不能当文件名）: ${name}`);
-      }
-      const relative = `puzzles/${name}.lisp`;
-      await writeFileAtomic(
-        pathJoin(destination, relative),
-        files.puzzles[name],
-      );
-      written.push(relative);
-    }
-  }
+  const written = await writeV2RepoDir(destination, files, {
+    writeSnapshotArtifact: options.writeSnapshotArtifact,
+  });
 
   return {
     units: snapshot.payload.length,
@@ -218,6 +308,10 @@ export async function convertClassicRepoDir(
       snapshot: files.snapshot.byteLength,
       puzzles: Object.values(files.puzzles).reduce(
         (sum, source) => sum + source.length,
+        0,
+      ),
+      materials: Object.values(files.materials).reduce(
+        (sum, text) => sum + text.length,
         0,
       ),
     },

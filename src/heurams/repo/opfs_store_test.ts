@@ -6,11 +6,12 @@
  * @module
  */
 
-import { assertEquals, assertRejects } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 
 import {
   isOpfsSupported,
   openOpfsRepoStore,
+  type OpfsDirectoryEntryLike,
   type OpfsDirectoryHandleLike,
   type OpfsFileHandleLike,
   type OpfsFileLike,
@@ -119,6 +120,39 @@ class MemoryDirectory implements OpfsDirectoryHandleLike {
     }
     return Promise.resolve(directory);
   }
+
+  async *values(): AsyncIterableIterator<OpfsDirectoryEntryLike> {
+    for (const name of this.files.keys()) {
+      yield { name, kind: "file" };
+    }
+    for (const name of this.directories.keys()) {
+      yield { name, kind: "directory" };
+    }
+  }
+}
+
+/** 没有目录枚举能力的句柄（模拟只实现 getFile/getDirectory 的嵌入式环境） */
+class NoEnumerationDirectory implements OpfsDirectoryHandleLike {
+  readonly #inner: MemoryDirectory;
+
+  constructor(inner: MemoryDirectory) {
+    this.#inner = inner;
+  }
+
+  getFileHandle(
+    name: string,
+    options: { create?: boolean } = {},
+  ): Promise<OpfsFileHandleLike> {
+    return this.#inner.getFileHandle(name, options);
+  }
+
+  async getDirectoryHandle(
+    name: string,
+    options: { create?: boolean } = {},
+  ): Promise<OpfsDirectoryHandleLike> {
+    const inner = await this.#inner.getDirectoryHandle(name, options);
+    return new NoEnumerationDirectory(inner as MemoryDirectory);
+  }
 }
 
 function notFound(name: string): Error {
@@ -210,6 +244,42 @@ function makeRepo(): RepoSnapshot {
   });
 }
 
+/** 带一个 Lisp 谜题的仓库（puzzles 非空） */
+function makePuzzleRepo(): RepoSnapshot {
+  return sealRepoSnapshot({
+    formatVersion: REPO_FORMAT_VERSION,
+    manifest: { format_version: 2, title: "OPFS puzzles 测试" },
+    typedef: { common: { delimiter: "/", puzzles: { Typer: "typing" } } },
+    schedule: { schedule: ["recognition"], routes: { recognition: [] } },
+    payload: [{ ident: "u1", data: { content: "A" } }],
+    puzzles: [{
+      name: "typing",
+      source: '(puzzle (text "hello"))',
+    }],
+    algodata: [],
+  });
+}
+
+/** 带附带资料的仓库（materials 非空） */
+function makeMaterialRepo(): RepoSnapshot {
+  return sealRepoSnapshot({
+    formatVersion: REPO_FORMAT_VERSION,
+    manifest: { format_version: 2, title: "OPFS materials 测试" },
+    typedef: { common: { delimiter: "/" } },
+    schedule: { schedule: ["recognition"], routes: { recognition: [] } },
+    payload: [{
+      ident: "u1",
+      data: { content: "A", ref: "[1:1~1:2]@教材.txt" },
+    }],
+    puzzles: [],
+    algodata: [],
+    materials: {
+      "教材.txt": { mime: "text/plain", text: "第一行\n第二行" },
+      "笔记.md": { mime: "text/markdown", text: "# 标题" },
+    },
+  });
+}
+
 function updatedAlgodata(): AlgodataEntry[] {
   return [
     ["u1", { "SM-2": { real_rept: 2 } }],
@@ -283,6 +353,86 @@ Deno.test("OPFS source 布局：algodata 缺失时为空数组", async () => {
 
   const loaded = await new OpfsRepoStore(directory).load();
   assertEquals(loaded.algodata, []);
+  assertEquals(loaded.payload, repo.payload);
+});
+
+Deno.test("OPFS source 布局：puzzles 读写往返，contentHash 覆盖 puzzles", async () => {
+  const repo = makePuzzleRepo();
+  const files = v2FilesFromSnapshot(repo);
+  const directory = new MemoryDirectory();
+  await writeOpfsSource(directory, files);
+
+  // 写：files.puzzles → puzzles/<name>.lisp
+  const puzzleDirectory = directory.directories.get(V2_FILE_NAMES.puzzles);
+  assert(puzzleDirectory !== undefined);
+  assert(puzzleDirectory.files.has("typing.lisp"));
+
+  // 读：往返后 puzzles / contentHash 都不丢
+  const loaded = await new OpfsRepoStore(directory).load();
+  assertEquals(loaded, repo);
+  assertEquals(loaded.puzzles, repo.puzzles);
+  assertEquals(loaded.contentHash, repo.contentHash);
+
+  // contentHash 确实把 puzzles 算进去（同样的内容、去掉 puzzles → 指纹不同）
+  const withoutPuzzles = sealRepoSnapshot({
+    formatVersion: repo.formatVersion,
+    manifest: repo.manifest,
+    typedef: repo.typedef,
+    schedule: repo.schedule,
+    payload: repo.payload,
+    puzzles: [],
+    algodata: [],
+  });
+  assert(withoutPuzzles.contentHash !== repo.contentHash);
+});
+
+Deno.test("OPFS source 布局：materials 读写往返", async () => {
+  const repo = makeMaterialRepo();
+  const directory = new MemoryDirectory();
+  await writeOpfsSource(directory, v2FilesFromSnapshot(repo));
+
+  // 写：materials/教材.txt、materials/笔记.md
+  const materialDirectory = directory.directories.get(V2_FILE_NAMES.materials);
+  assert(materialDirectory !== undefined);
+  assert(materialDirectory.files.has("教材.txt"));
+  assert(materialDirectory.files.has("笔记.md"));
+
+  // 读：往返后 materials/mime/contentHash 都不丢
+  const loaded = await new OpfsRepoStore(directory).load();
+  assertEquals(loaded, repo);
+  assertEquals(loaded.materials, repo.materials);
+  assertEquals(loaded.contentHash, repo.contentHash);
+
+  // 没有材料时不创建 materials 目录
+  const plainDirectory = new MemoryDirectory();
+  await writeOpfsSource(plainDirectory, v2FilesFromSnapshot(makeRepo()));
+  assertEquals(plainDirectory.directories.has(V2_FILE_NAMES.materials), false);
+  const plainLoaded = await new OpfsRepoStore(plainDirectory).load();
+  assertEquals("materials" in plainLoaded, false);
+});
+
+Deno.test("OPFS source 布局：没有 puzzles 目录时按空处理", async () => {
+  const repo = makeRepo(); // puzzles: []
+  const directory = new MemoryDirectory();
+  await writeOpfsSource(directory, v2FilesFromSnapshot(repo));
+
+  // 空 puzzles 不创建目录
+  assertEquals(directory.directories.has(V2_FILE_NAMES.puzzles), false);
+  const loaded = await new OpfsRepoStore(directory).load();
+  assertEquals(loaded.puzzles, []);
+  assertEquals(loaded, repo);
+});
+
+Deno.test("OPFS source 布局：句柄不支持目录枚举时 puzzles 按空处理", async () => {
+  const repo = makePuzzleRepo();
+  const inner = new MemoryDirectory();
+  await writeOpfsSource(inner, v2FilesFromSnapshot(repo));
+  assert(inner.directories.has(V2_FILE_NAMES.puzzles));
+
+  // 句柄只实现 getFileHandle/getDirectoryHandle，没有 values()
+  const loaded = await new OpfsRepoStore(new NoEnumerationDirectory(inner))
+    .load();
+  assertEquals(loaded.puzzles, []);
   assertEquals(loaded.payload, repo.payload);
 });
 

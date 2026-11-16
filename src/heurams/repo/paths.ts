@@ -13,6 +13,12 @@ export const V2_FILE_NAMES = {
   payload: "payload.toml",
   algodata: "algodata.json",
   snapshot: "repo.snapshot.json",
+  /** puzzles/ 子目录（Lisp 谜题定义） */
+  puzzles: "puzzles",
+  /** puzzle 源码扩展名 */
+  puzzleExtension: ".lisp",
+  /** materials/ 子目录（附带资料：.md / .txt） */
+  materials: "materials",
 } as const;
 
 /** 经典仓库文件名 */

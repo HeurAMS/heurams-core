@@ -6,6 +6,8 @@
  *
  * 注意：algodata 条目对象是引用传递的——Electron 的写穿语义会让会话评分直接
  * 落在这些对象上；会话结束后用 {@link collectAlgodata} 收集并交给 RepoStore 回写。
+ * 快照里缺少条目的 ident 在组装时新建并登记进 `snapshot.algodata`（见
+ * {@link ensureAlgodataEntry}），否则新原子的评分只会落在游离对象里，永远无法持久化。
  * @module
  */
 
@@ -45,7 +47,7 @@ export function atomsFromRepo(
   ]);
 
   return snapshot.payload.map((unit) => {
-    const algodata = algodataById.get(unit.ident) ?? {};
+    const algodata = ensureAlgodataEntry(snapshot, algodataById, unit.ident);
     return assembleAtom(
       {
         ident: unit.ident,
@@ -63,6 +65,29 @@ export function atomsFromRepo(
       },
     );
   });
+}
+
+/**
+ * 取 `ident` 对应的 algodata 记录；快照里缺失时新建并登记进 `snapshot.algodata`
+ *
+ * 这是"空 algodata 起步"的关键：Electron 把默认值/评分写穿进传入的对象，只有
+ * 该对象同时被 `snapshot.algodata` 引用，会话结束（或桥 submit/snapshot）才能
+ * 真正看到新原子的状态。重复调用不会产生重复条目——`byIdent` 索引与快照数组
+ * 在首次创建后保持同步。
+ *
+ * @param byIdent 可复用的 ident → 记录索引（调用方批量处理时传同一个 Map）
+ */
+export function ensureAlgodataEntry(
+  snapshot: RepoSnapshot,
+  byIdent: Map<string, JsonObject>,
+  ident: string,
+): JsonObject {
+  const existing = byIdent.get(ident);
+  if (existing !== undefined) return existing;
+  const created: JsonObject = {};
+  byIdent.set(ident, created);
+  snapshot.algodata.push([ident, created]);
+  return created;
 }
 
 /** 从原子收集最新的 algodata（会话结束后回写用） */
