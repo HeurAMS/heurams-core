@@ -9,13 +9,13 @@
 
 图的依据（改代码后请同步改图）：
 
-- KiriMemo/mobile/lib/core/core_state_store.dart（会话存档键与 blob 字段）
-- KiriMemo/mobile/lib/core/client_settings_store.dart（客户端设置与 diagnostics）
-- KiriMemo/mobile/lib/core/core_config_store.dart（kiri.core.config）
-- KiriMemo/mobile/lib/core/favorite_store.dart / account_profile_store.dart
-- KiriMemo/mobile/lib/core/app_log.dart + log_sink_io.dart（日志文件）
-- KiriMemo/mobile/lib/core/kernel_override_store_io.dart（外部内核脚本）
-- KiriMemo/mobile/docs/CORE_INTEGRATION.md §3 状态存储标准
+- KiriMemo/lib/core/core_state_store.dart（会话存档键与 blob 字段）
+- KiriMemo/lib/core/client_settings_store.dart（客户端设置与 diagnostics）
+- KiriMemo/lib/core/core_config_store.dart（kiri.core.config）
+- KiriMemo/lib/core/favorite_store.dart / account_profile_store.dart
+- KiriMemo/lib/core/app_log.dart + log_sink_io.dart（日志文件）
+- KiriMemo/lib/core/kernel_override_store_io.dart（外部内核脚本）
+- KiriMemo/docs/CORE_INTEGRATION.md §3 状态存储标准
 
 ## 重新生成
 

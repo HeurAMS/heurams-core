@@ -13,7 +13,7 @@
 1. **machine 是纯内存、可快照的调度内核**：Router（三层队列）→ Procession（单阶段队列）→ Expander（单原子谜题计划）→ LearningMachine（驱动/评分/恢复）。所有状态都能进 `MachineSnapshot`，恢复不重新随机（`machine/types.ts:61-93`、`machine/machine.ts:144-225`）。
 2. **puzzles 是“宿主侧物化 + 声明式 IR”**：legacy `__origin__` 三型（recognition/cloze/mcq）与 Lisp DSL 都在 core 里物化成 `PuzzleInstance`；前端只渲染 `view`、提交 `PuzzleInteraction`，`gradePuzzle()` 是唯一权威判分（`puzzles/README.md:10-16`、`puzzles/ir.ts:277-292`、`puzzles/grade.ts:20-55`）。
 3. **最新三个提交是 cloze 交互收口**（`799e651` 词库 → `6b2c94f` 去标题 → `4ae4d87` 词库只留答案 + machine 暴露阶段进度）。TL;DR：**cloze 词库现在只包含答案词**（`puzzles/legacy.ts:201-202`），因此单空题等价于“一个选项的选词题”，这是有意的取舍但值得 Lead 确认。
-4. **近期线有半成品/跨端契约未收口**：IR 新增 `cloze.bank` 但 TUI/Web 参考前端都没实现（`puzzles/tui/render.ts:510-534`、`web/renderer.ts:539-570` 均未引用 bank）；KiriMemo 已实现 bank + stage，并在客户端自建 `kCorePuzzleBankVersion=2` 来丢弃旧冻结题面（`../KiriMemo/mobile/lib/core/core_state_store.dart:13-20`、`core_controller.dart:317-320`），**core 侧没有对应的题面物化版本号**。
+4. **近期线有半成品/跨端契约未收口**：IR 新增 `cloze.bank` 但 TUI/Web 参考前端都没实现（`puzzles/tui/render.ts:510-534`、`web/renderer.ts:539-570` 均未引用 bank）；KiriMemo 已实现 bank + stage，并在客户端自建 `kCorePuzzleBankVersion=2` 来丢弃旧冻结题面（`../KiriMemo/lib/core/core_state_store.dart:13-20`、`core_controller.dart:317-320`），**core 侧没有对应的题面物化版本号**。
 5. **一个已复现的隐藏问题**：某原子在当前阶段没有任何可物化谜题时，Expander 会兜底成 `RECOGNITION_PLAN`，机器随后去物化 `Recognition`；若该 atom 没有 `puzzlesConfig.Recognition`，`LearningMachine.create/advance` 会直接抛 `PuzzleError`（我实测：`无法物化谜题 Recognition…`）。证据链：`machine/types.ts:28-31`、`machine/expander.ts:189-192`、`machine/machine.ts:410-411`、`puzzles/materialize.ts:108-120`。
 6. **测试数量多、关键路径覆盖好，但“新东西”没测**：`processionPosition/stagePosition` 无测试；旧快照缺 `position.puzzle/seed` 的恢复路径无测试；IR 的枚举字段（role/open/size/tone…）根本没校验；`normalize` 的 collapse/lowercase 行为无测试。
 
@@ -295,7 +295,7 @@ atom.puzzlesConfig[alia]  (legacy object w/ __origin__ 或 string 引用)
 | puzzles → lispite | `Lispite` 解释器、`budget`；TUI 还依赖 `line_editor` 的 KeyEvent/stringWidth | `puzzles/lisp.ts:100-118`、`puzzles/tui/render.ts:17`、`tui/terminal.ts:12` |
 | puzzles ↛ machine | 生产代码无反向依赖；仅 `materialize_test.ts:16` 测试侧 import | 全仓 grep 确认 |
 | 上游使用方 | repo/session、repo/review_demo、bridge/main、web/*、config/*、efficiency/* | `repo/session.ts:14-20`、`bridge/main.ts:39-65`、`web/repo_controller.ts:10-12` |
-| 跨端消费方 | KiriMemo 消费 bridge 的 `state.stage/stageName/stagePosition/stageTotal` 与 IR 的 `cloze.bank` | `bridge/main.ts:596-610`、`../KiriMemo/mobile/lib/core/core_models.dart:94-153`、`core_study_page.dart:579-590`、`puzzle_renderer.dart:782-800,1027-1160` |
+| 跨端消费方 | KiriMemo 消费 bridge 的 `state.stage/stageName/stagePosition/stageTotal` 与 IR 的 `cloze.bank` | `bridge/main.ts:596-610`、`../KiriMemo/lib/core/core_models.dart:94-153`、`core_study_page.dart:579-590`、`puzzle_renderer.dart:782-800,1027-1160` |
 
 **修改边界建议**：不要把 repo/fs/网络逻辑塞回 machine；不要把 rating 策略复制到 puzzles 之外；TUI/Web 不得执行 Lisp；IR 是跟外部前端（KiriMemo/Web）的唯一契约，任何字段语义变化都要按跨端版本处理。
 
@@ -349,7 +349,7 @@ atom.puzzlesConfig[alia]  (legacy object w/ __origin__ 或 string 引用)
 - `799e651` 给 `ClozeViewNode` 加 `bank?`（`ir.ts:113-124`）并让 legacy cloze 生成词库（`legacy.ts:195-202`）；`4ae4d87` 改成“只保留答案词”。
 - TUI 的 `renderCloze` 只画 token/输入位，没有 bank（`tui/render.ts:510-534`）；controller 也没有从 bank 填词逻辑（全仓 `bank` 只在 ir/legacy/test 出现，`grep -rn bank src/heurams/puzzles/tui` 为空）。所以同一份 IR 在 TUI 退化成文本输入。
 - Web 参考渲染器同样忽略 bank：`web/renderer.ts:539-570` 只创建 `input`；全仓 web 无 bank 引用。
-- KiriMemo 已经实现词库（`../KiriMemo/mobile/lib/core/puzzle_renderer.dart:782-800, 1027-1160`），但为了丢弃“旧版冻结题面”在客户端自建 `kCorePuzzleBankVersion=2`（`core_state_store.dart:13-20`、`core_controller.dart:317-320`）。这暴露了 core 的缺口：**PuzzleInstance 冻结在快照里，IR 版本仍是 1，core 侧没有“物化器版本/题面 schema 版本”让宿主判断旧题面该不该重建**。
+- KiriMemo 已经实现词库（`../KiriMemo/lib/core/puzzle_renderer.dart:782-800, 1027-1160`），但为了丢弃“旧版冻结题面”在客户端自建 `kCorePuzzleBankVersion=2`（`core_state_store.dart:13-20`、`core_controller.dart:317-320`）。这暴露了 core 的缺口：**PuzzleInstance 冻结在快照里，IR 版本仍是 1，core 侧没有“物化器版本/题面 schema 版本”让宿主判断旧题面该不该重建**。
 - 同时 IR 注释说 bank “已经包含正确答案与干扰词”（`ir.ts:118-123`），与最新“只保留答案”实现矛盾，会误导下一个前端开发者。
 - 建议：core 增加显式的 puzzle/materializer 版本（例如 `PuzzleInstance.materializerVersion` 或 `MachineSnapshot.puzzleVersion`），并在文档中写清 bank 语义；TUI/Web 要么实现 bank 点选，要么显式声明“参考前端不支持 bank、回退文本输入”。
 

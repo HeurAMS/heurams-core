@@ -1,7 +1,7 @@
 # HeurAMS 交接文档（HANDOVER）
 
 > 交接对象：HeurAMS Core（本仓库）与 KiriMemo（同级 Flutter 客户端）
-> 基线：heurams-core HEAD 4ae4d87「feat(core): cloze 词库只保留答案并暴露阶段进度」（2026-11-14 21:28，作者 Wang Zhiyu）；KiriMemo/mobile HEAD 6eecba1「fix(debug): 调试菜单只留可点击操作」（2026-11-14 21:31）。两个仓库工作树均干净，无未提交改动。
+> 基线：heurams-core HEAD 4ae4d87「feat(core): cloze 词库只保留答案并暴露阶段进度」（2026-11-14 21:28，作者 Wang Zhiyu）；KiriMemo HEAD 6eecba1「fix(debug): 调试菜单只留可点击操作」（2026-11-14 21:31）。两个仓库工作树均干净，无未提交改动。
 > 编写方式：5 名队友分模块逐文件深读 + Lead 汇总交叉核实。模块级完整报告见 docs/handover/01…05（约 2,500 行，逐条 file:line 证据）；本文是总览、结论、问题清单与接手路线。
 > 验证环境：Deno 2.9.8、Flutter/Dart（本机 SDK）、Linux x86_64、无网络访问。
 > 复跑日期：2026-11-14。
@@ -41,7 +41,7 @@
 两个仓库的 git 状态需要注意：
 
 - heurams-core 没有配置任何 git remote，没有上游分支；历史只在本地。
-- KiriMemo/mobile 有 origin（git@git.saltworks.cn:pluv/KiriMemo.git），但本地 main 领先 origin/main 37 个提交（origin 停在 1a48833 的 AGPL 许可提交，之后的内核集成与全部 UI 工作都未推送）。交接后若换机器，务必先推送或备份，否则会丢掉全部近期工作。
+- KiriMemo 有 origin（git@git.saltworks.cn:pluv/KiriMemo.git），但本地 main 领先 origin/main 37 个提交（origin 停在 1a48833 的 AGPL 许可提交，之后的内核集成与全部 UI 工作都未推送）。交接后若换机器，务必先推送或备份，否则会丢掉全部近期工作。
 
 ---
 
@@ -51,7 +51,7 @@
 
     /home/pluv/Documents/开发/个人项目/HeurAMS/
       heurams-core/      本仓库：v3 内核（Deno/TS）+ TUI/Web 参考前端 + 桥
-      KiriMemo/mobile/   Flutter 客户端（独立 git 仓库）
+      KiriMemo/   Flutter 客户端（独立 git 仓库）
       design/ site/ tex/ apricot/   与本次交接无关的其它工作区
 
 heurams-core 目录：
@@ -76,7 +76,7 @@ heurams-core 目录：
     build/         本地生成物（全部 gitignore）：repo-cngk、packages、kiri、web、会话
     docs/handover/ 本次深读的 5 份模块报告（约 2,500 行，逐条 file:line 证据）
 
-KiriMemo/mobile 目录：
+KiriMemo 目录：
 
     lib/core/   内核桥抽象 + native/web 实现、CoreController、模型、存档、渲染器、设置
     lib/pages/  学习 / 复习 / 管理 / 统计 / 账户 / 设置 / 调试 / REPL / JS 控制台等页面
@@ -588,7 +588,7 @@ heurams-core（在 src/heurams 下执行）：
     deno task web:demo -- --config <toml> --session-dir build/web-session
     deno task bridge:build                         # → build/kiri/heurams-core.js
 
-KiriMemo（在 KiriMemo/mobile 下执行）：
+KiriMemo（在 KiriMemo 下执行）：
 
     flutter pub get
     flutter test                    # 131 passed / 2 skipped 是正常
@@ -610,7 +610,7 @@ KiriMemo（在 KiriMemo/mobile 下执行）：
     1. 在 heurams-core 改代码 + 补测试，跑 deno task test / check / lint / fmt:check
     2. deno task bridge:build                         # 产物 build/kiri/heurams-core.js
     3. deno task repo:pack（如内容/配置有变）          # 产物 build/packages/<pkg>-<ver>-<hash>/
-    4. cd ../KiriMemo/mobile && tool/sync_core.sh      # 构建 JS + 拷贝快照 + 生成 config
+    4. cd ../KiriMemo && tool/sync_core.sh      # 构建 JS + 拷贝快照 + 生成 config
     5. 校验：sha256sum 对比 core build 产物与 assets/core（本交接时完全一致）
     6. flutter test && dart analyze lib test
     7. 真机/模拟器 smoke：启动 → 复习一题 → 杀进程 → 重启 → 进度仍在
@@ -647,8 +647,8 @@ KiriMemo（在 KiriMemo/mobile 下执行）：
 3. src/heurams/bridge/main.ts（协议与生命周期，839 行）+ bridge/README.md。
 4. src/heurams/puzzles/ir.ts + puzzles/README.md（前端唯一契约）。
 5. src/heurams/repo/assemble.ts + repo/session.ts + repo/types.ts（持久化边界）。
-6. KiriMemo/mobile/lib/core/core_controller.dart + core_models.dart + core_bridge.dart（客户端链路）。
-7. KiriMemo/mobile/docs/CORE_INTEGRATION.md（边界约定，注意已部分过期）+ tool/sync_core.sh。
+6. KiriMemo/lib/core/core_controller.dart + core_models.dart + core_bridge.dart（客户端链路）。
+7. KiriMemo/docs/CORE_INTEGRATION.md（边界约定，注意已部分过期）+ tool/sync_core.sh。
 8. 需要深入时读 docs/handover/ 对应模块报告。
 
 按问题域索引：
@@ -706,7 +706,7 @@ KiriMemo（在 KiriMemo/mobile 下执行）：
     deno task repo:pack -- --envelope（到 /tmp）→ 生成 cngk-t-0.1.0-6eda5a6c69e8.heur（128,388 B）
     deno task bridge:build -- --out /tmp/...  → 产物 sha 与 build/kiri、KiriMemo assets 三者一致
     # KiriMemo
-    cd KiriMemo/mobile && flutter test       → All tests passed! 131 passed / 2 skipped
+    cd KiriMemo && flutter test       → All tests passed! 131 passed / 2 skipped
     flutter analyze                         → No issues found!
     # 桥行为探针（node 加载构建产物 + 内容包快照）
     createSession → submit 正确题 → algodata: []（P0 复现）
@@ -718,8 +718,8 @@ KiriMemo（在 KiriMemo/mobile 下执行）：
     loadDemoConfig(只写 algorithm 的 toml) → scheduledNew 35（demo 合并 bug）
     stringifyTomlObject({a:null}) → 空表（TOML null 丢字段）
     # 资产一致性
-    sha256sum build/kiri/heurams-core.js KiriMemo/mobile/assets/core/heurams-core.js → 相同
-    sha256sum build/packages/.../repo.snapshot.json KiriMemo/mobile/assets/core/repo.snapshot.json → 相同
+    sha256sum build/kiri/heurams-core.js KiriMemo/assets/core/heurams-core.js → 相同
+    sha256sum build/packages/.../repo.snapshot.json KiriMemo/assets/core/repo.snapshot.json → 相同
 
 ### 10.3 未验证 / 需产品决策 / 不要当事实的项
 

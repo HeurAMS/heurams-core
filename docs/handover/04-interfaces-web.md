@@ -22,7 +22,7 @@
 - 构建产物时间戳：
   - `build/kiri/heurams-core.js` 270065 B，2026-11-14 21:25:48，晚于 `src/heurams/bridge/main.ts` 的 21:25:19，且包含最新 `stageName/stagePosition/stageTotal`，**当前是新的**。
   - `build/web/app.js` 52058 B，2026-11-12 23:37，晚于 `app.ts/model.ts/renderer.ts`（01:24）；`index/styles/lite` 与源码逐字节相同（cmp 实测 SAME）。
-- 跨仓同步：`KiriMemo/mobile/assets/core/{heurams-core.js,repo.snapshot.json,config.json}` 同为 2026-11-14 21:25，与桥产物一致；KiriMemo 已读取新的 `stage*` 字段（`KiriMemo/mobile/lib/core/core_models.dart:93-124`、`lib/pages/core_study_page.dart:579-587`）。
+- 跨仓同步：`KiriMemo/assets/core/{heurams-core.js,repo.snapshot.json,config.json}` 同为 2026-11-14 21:25，与桥产物一致；KiriMemo 已读取新的 `stage*` 字段（`KiriMemo/lib/core/core_models.dart:93-124`、`lib/pages/core_study_page.dart:579-587`）。
 
 ---
 
@@ -307,7 +307,7 @@ repo_controller 持久化路径：submit/debugRate/reset 后调 saveRepoSessionS
 
 1. **桥不能有 ES module export**：bridge/main.ts 只通过副作用挂全局；`bridge/build.ts:69-72` 会拒绝含 export { 的产物。加任何顶层 export 都会让 QuickJS eval 路径失效。
 2. **polyfills 必须最先 import**：`bridge/main.ts:25` 是第一行 import；模块顶层 new TextEncoder()（`main.ts:91-92`）依赖它已安装。
-3. **桥 API 必须保持同步**：KiriMemo native 用 _evaluate('HeurAMS.xxx(...)') 同步拿字符串（`KiriMemo/mobile/lib/core/core_bridge_native.dart:165-281`）；若改成 async/Promise，宿主协议直接破。
+3. **桥 API 必须保持同步**：KiriMemo native 用 _evaluate('HeurAMS.xxx(...)') 同步拿字符串（`KiriMemo/lib/core/core_bridge_native.dart:165-281`）；若改成 async/Promise，宿主协议直接破。
 4. **所有跨语言数据是 JSON 字符串**，不是对象；session/algodata 用 core/json_codec 文本（可保真 Infinity/NaN），**宿主不得 JSON.parse 后重编码**（`bridge/README.md:71-72`, `KiriMemo/.../CORE_INTEGRATION.md:156` 附近）。
 5. **会话对象只在同一 JS 运行时有效**：sessions 是进程内 Map，handle 形如 h1，不跨进程/重启（`bridge/main.ts:107,613-623`）；宿主重启必须 createSession(..., sessionJson, algodataJson)。
 6. **仓库身份 = contentHash**：machine 快照记录 repoContentHash，恢复时 assertRepoIdentity 做全等比较（`repo/session.ts:101-117`）；algodata 不含 contentHash，宿主必须按 contentHash 分命名空间（KiriMemo 已这么做）。
@@ -354,7 +354,7 @@ repo_controller 持久化路径：submit/debugRate/reset 后调 saveRepoSessionS
 
 ### 6.3 下游
 
-- **KiriMemo/Flutter**：assets/core/heurams-core.js + repo.snapshot.json + config.json；Dart 侧 CoreBridge 抽象，native 走 flutter_js、web 走 dart:js_interop；协议版本必须 ==1，HeurAMS.version 作为展示版本（`KiriMemo/mobile/lib/core/core_bridge_native.dart:109-125`, `core_bridge_web.dart:25-42,99-118`）。
+- **KiriMemo/Flutter**：assets/core/heurams-core.js + repo.snapshot.json + config.json；Dart 侧 CoreBridge 抽象，native 走 flutter_js、web 走 dart:js_interop；协议版本必须 ==1，HeurAMS.version 作为展示版本（`KiriMemo/lib/core/core_bridge_native.dart:109-125`, `core_bridge_web.dart:25-42,99-118`）。
 - **CI**：ci.yml 只验证 TS/测试；构建产物与浏览器行为靠人工（`web/README.md:83-88`）。
 - **其它消费方**：repo:review TUI、repo:pack/envelope 等不直接依赖 web/bridge，但共享 repo/session 与 machines。
 
@@ -397,14 +397,14 @@ repo_controller 持久化路径：submit/debugRate/reset 后调 saveRepoSessionS
 实测（临时探针，未改仓库）：
 
 ```text
-# /tmp/probe3.ts：读 KiriMemo/mobile/assets/core/repo.snapshot.json + config.json
+# /tmp/probe3.ts：读 KiriMemo/assets/core/repo.snapshot.json + config.json
 asset payload/algodata: 950 0
 create ms: 23 ok: true instance: cloze
 submit ok: true algodata len: 0        ← 第一题答对后仍为空
 snapshot algodata len: 0               ← 持久化结果仍为空
 ```
 
-影响：全新安装/内容包路径下，**首次学习的评分不会写回 algodata**；宿主重启后 overview/stats/plan 仍当新卡，学习进度丢失。开发用的 build/repo-cngk 有 950 条 algodata（实测 missing=0），所以 Web demo 看不出来；KiriMemo 用的是剥离后的包，必然踩中。KiriMemo 的 native 集成测试 expect(snap.algodata, isNotEmpty) 实际检查的是**字符串** "[]" 非空，因此也测不出来（`KiriMemo/mobile/test/core_bridge_native_test.dart:52-54`）。
+影响：全新安装/内容包路径下，**首次学习的评分不会写回 algodata**；宿主重启后 overview/stats/plan 仍当新卡，学习进度丢失。开发用的 build/repo-cngk 有 950 条 algodata（实测 missing=0），所以 Web demo 看不出来；KiriMemo 用的是剥离后的包，必然踩中。KiriMemo 的 native 集成测试 expect(snap.algodata, isNotEmpty) 实际检查的是**字符串** "[]" 非空，因此也测不出来（`KiriMemo/test/core_bridge_native_test.dart:52-54`）。
 
 ### 8.2 【P1·计划数字过期】state.plan 在提交后仍按旧摘要计算
 

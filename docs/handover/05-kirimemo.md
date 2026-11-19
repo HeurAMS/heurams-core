@@ -1,10 +1,10 @@
 # KiriMemo（Flutter 移动端）深读交接报告
 
 > 读者：接手 HeurAMS 项目的 Lead / 后续开发者
-> 范围：`/home/pluv/Documents/开发/个人项目/HeurAMS/KiriMemo/mobile` 全部 Dart 代码、`test/`、`docs/CORE_INTEGRATION.md`、`tool/sync_core.sh`、`pubspec.yaml`、`README.md`、`assets/core/` 资产边界
+> 范围：`/home/pluv/Documents/开发/个人项目/HeurAMS/KiriMemo` 全部 Dart 代码、`test/`、`docs/CORE_INTEGRATION.md`、`tool/sync_core.sh`、`pubspec.yaml`、`README.md`、`assets/core/` 资产边界
 > 只读阅读，未修改任何源码/测试；本文件是唯一写入。
 > HEAD：`6eecba1 fix(debug): 调试菜单只留可点击操作`（2026-11-14 21:31，作者 Wang Zhiyu），工作树干净（`git status --porcelain` 为空）。
-> 注意：KiriMemo 是**独立 git 仓库**，仓库根是 `KiriMemo/mobile`（不是 `KiriMemo/`，后者不是 git 仓库）。它不在 heurams-core 仓库里，路径关系是 `mobile/../.. = /home/pluv/.../HeurAMS`，`tool/sync_core.sh` 正是按这个相对路径找核心。
+> 注意：KiriMemo 是**独立 git 仓库**，仓库根就是 `KiriMemo/`（2026-11-19 从 `KiriMemo/mobile/` 上移，现为 HeurAMS 通用跨平台客户端）。它不在 heurams-core 仓库里，路径关系是 `KiriMemo/.. = /home/pluv/.../HeurAMS`，`tool/sync_core.sh` 正是按这个相对路径找核心。
 
 ## 0. 本次我实际做过的验证（可复现）
 
@@ -408,7 +408,7 @@ core 的 bank 来自 `[...Object.values(expected)]`（assets/core/heurams-core.j
 
 ## 12. 交接速查
 
-- 关键命令：`cd KiriMemo/mobile && flutter pub get && flutter test && dart analyze lib test`；`tool/sync_core.sh`；`tool/test_native_bridge.sh`。
+- 关键命令：`cd KiriMemo && flutter pub get && flutter test && dart analyze lib test`；`tool/sync_core.sh`；`tool/test_native_bridge.sh`。
 - 关键常量：`kCoreBridgeProtocolVersion=1`（core_models.dart:574）、`kCoreOverviewDefaultEntryLimit=500`（:532）、`kCoreStateStoreVersion=1` / `kCorePuzzleBankVersion=2`（core_state_store.dart:11,18）、`kCoreScheduledNew 1–500` / `kCoreClozeMinDenominator 1–10`（core_controller.dart:21-29）。
 - 关键 key：`kiri.core.config`、`kiri.core.state.version`、`kiri.core.state.session.<hash>`、`kiri.client.settings`、`kiri.client.favorites`、`kiri.client.profile`。
 - 最近提交链：`6eecba1 → e14193e → 2b13639 → 360a337 → 6cf6812`（复习界面重做，已收口；文档未跟上）；对应 core `4ae4d87`（词库只留答案 + stage 暴露）。

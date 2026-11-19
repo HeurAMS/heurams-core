@@ -384,7 +384,7 @@ finished after 2 submits
 final snapshot algodata: []
 ```
 
-KiriMemo 现有测试只断言 `snap.algodata` 是**非空字符串**（`"[]"` 也算非空），因此测不出来（KiriMemo/mobile/test/core_bridge_native_test.dart:54）。真实资产 `assets/core/repo.snapshot.json` 的 `algodata` 也是 0 条。**注意这是跨模块结论，我只做了只读验证，未改任何代码；请 Lead 决定是否作为 P0 修复（修法之一：bridge 在 submit/snapshot 前用 `collectAlgodata(atoms)` 重建 `repo.algodata`，并补"空 algodata 起一轮 -> 快照非空"的回归测试）。**
+KiriMemo 现有测试只断言 `snap.algodata` 是**非空字符串**（`"[]"` 也算非空），因此测不出来（KiriMemo/test/core_bridge_native_test.dart:54）。真实资产 `assets/core/repo.snapshot.json` 的 `algodata` 也是 0 条。**注意这是跨模块结论，我只做了只读验证，未改任何代码；请 Lead 决定是否作为 P0 修复（修法之一：bridge 在 submit/snapshot 前用 `collectAlgodata(atoms)` 重建 `repo.algodata`，并补"空 algodata 起一轮 -> 快照非空"的回归测试）。**
 
 **B-2（性能线索，bridge）**：`overview()` 仍调 `assemble()` -> `atomsFromRepo` 展开**全部** payload（bridge/main.ts:550；assemble.ts:47-65），而 844135f 的效率改造只覆盖 plan/createSession/restore/reset（bridge/main.ts:330-342,395-400,430-435,448）。因此调用 overview 时 expander 会被执行 950 次。是否刻意（overview 需要条目文本？）待确认；如果与"启动不再展开全部内容"的承诺不一致，可改为 `summarizeRepo` + 按需 materialize。
 
