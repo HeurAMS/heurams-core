@@ -1,0 +1,10 @@
+{
+  "name": "heurams-core-bench-quickjs-wasm",
+  "private": true,
+  "version": "0.0.0",
+  "description": "HeurAMS core benchmark 的 QuickJS-WASM 降级 backend（Node + quickjs-emscripten）",
+  "type": "commonjs",
+  "dependencies": {
+    "quickjs-emscripten": "^0.32.0"
+  }
+}

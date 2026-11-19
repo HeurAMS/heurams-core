@@ -1,0 +1,11 @@
+# bench 生成物 / 本机工具链（全部可再生，不入库）
+/core_bench.js
+/core_bench_meta.json
+/out/
+/toolchain/
+/quickjs-wasm/node_modules/
+/quickjs-wasm/package-lock.json
+
+# 跨核心 benchmark 结果输出
+/results/
+/__pycache__/
