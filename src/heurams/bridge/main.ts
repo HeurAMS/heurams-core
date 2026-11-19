@@ -991,11 +991,42 @@ function resetInternal(handle: string): string {
   });
 }
 
+/**
+ * 调试/代码执行 API 的开关。
+ *
+ * 默认行为：源码/dev 产物开启；`--release` 构建会在产物开头注入
+ * `globalThis.HEURAMS_RELEASE = true`，此时默认关闭。宿主如果确实需要
+ * 开发者工具（例如 kDebugMode 下的 KiriMemo），必须在加载内核前显式设置
+ * `globalThis.HEURAMS_DEBUG_API = true`。
+ */
+const debugApiEnabled = (() => {
+  const flags = globalThis as unknown as Record<string, unknown>;
+  if (flags.HEURAMS_DEBUG_API === true) return true;
+  if (flags.HEURAMS_DEBUG_API === false) return false;
+  return flags.HEURAMS_RELEASE !== true;
+})();
+
 /** 挂到 globalThis 的同步桥 API */
 const bridge = {
   protocolVersion: BRIDGE_PROTOCOL_VERSION,
   version: CORE_VERSION,
   core: "heurams-core",
+  ...(debugApiEnabled
+    ? {
+      lispiteEval(source: string): string {
+        return wrap(() => lispiteEvalInternal(source));
+      },
+      debugEval(source: string): string {
+        return wrap(() => debugEvalInternal(source));
+      },
+      lispiteReset(): string {
+        return wrap(() => {
+          replInterpreter = new Lispite();
+          return ok({ reset: true });
+        });
+      },
+    }
+    : {}),
   plan(
     repoJson: string,
     configJson?: string | null,
@@ -1005,18 +1036,6 @@ const bridge = {
       "BAD_REPO",
       () => getPlan(repoJson, configJson, algodataJson),
     );
-  },
-  lispiteEval(source: string): string {
-    return wrap(() => lispiteEvalInternal(source));
-  },
-  debugEval(source: string): string {
-    return wrap(() => debugEvalInternal(source));
-  },
-  lispiteReset(): string {
-    return wrap(() => {
-      replInterpreter = new Lispite();
-      return ok({ reset: true });
-    });
   },
   overview(
     repoJson: string,

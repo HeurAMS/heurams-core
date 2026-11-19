@@ -18,10 +18,15 @@ const defaultOutput = decodeURIComponent(
 
 async function main(argv: readonly string[]): Promise<number> {
   let output = defaultOutput;
+  let release = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--") {
       // deno task 会把分隔符原样传进来
+      continue;
+    }
+    if (arg === "--release") {
+      release = true;
       continue;
     }
     if (arg === "--out") {
@@ -32,7 +37,10 @@ async function main(argv: readonly string[]): Promise<number> {
     }
     if (arg === "--help" || arg === "-h") {
       console.log(
-        "用法: deno run --allow-read --allow-write --allow-run bridge/build.ts [--out <file>]",
+        "用法: deno run --allow-read --allow-write --allow-run bridge/build.ts [--out <file>] [--release]",
+      );
+      console.log(
+        "  --release  产物默认关闭调试/代码执行 API（HEURAMS_RELEASE=true）",
       );
       return 0;
     }
@@ -65,14 +73,22 @@ async function main(argv: readonly string[]): Promise<number> {
     throw new Error(`deno bundle 失败:\n${stderr}`);
   }
 
-  const text = await Deno.readTextFile(output);
+  let text = await Deno.readTextFile(output);
   if (/^\s*export\s*\{/m.test(text)) {
     throw new Error(
       "bridge 产物仍含 ES module export，QuickJS 无法 eval；请从 bridge/main.ts 移除 export",
     );
   }
+  if (release) {
+    // Deno bundle 没有 --define；产物是自执行脚本，前置一行全局开关即可。
+    text = "globalThis.HEURAMS_RELEASE = true;\n" + text;
+    await Deno.writeTextFile(output, text);
+  }
   const size = new TextEncoder().encode(text).byteLength;
-  console.log(`内核桥产物: ${output} (${size} B, ${size / 1024} KiB)`);
+  console.log(
+    `内核桥产物: ${output} (${size} B, ${size / 1024} KiB)` +
+      (release ? " [release: debug API off by default]" : ""),
+  );
   return 0;
 }
 

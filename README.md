@@ -114,7 +114,8 @@ deno task repo:review -- --config my-config.toml
 deno task repo:review -- --auto     # smoke test
 
 # Flutter/QuickJS 内核桥 JS（KiriMemo 等客户端）
-deno task bridge:build
+deno task bridge:build                 # dev 产物：调试 API 默认开启
+deno task bridge:build -- --release    # release 产物：调试 API 默认关闭
 
 # 浏览器 Web demo（先构建前端，再启动 HTTP 服务）
 deno task web:demo                  # http://127.0.0.1:8787/（完整前端）
