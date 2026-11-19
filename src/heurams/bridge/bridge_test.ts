@@ -65,7 +65,13 @@ Deno.test("bridge: 暴露内核展示版本", () => {
   assertEquals(bridge.version, "0.1.0");
 });
 
-function sampleRepoJson(): string {
+/**
+ * 合成一份合法的 v2 快照
+ *
+ * [answers] 决定两条 payload 的答案文本：改答案会改变顶层 contentHash，
+ * 用于构造"同一结构但内容指纹不同"的会话恢复场景。
+ */
+function repoJsonWithAnswers(answers: readonly [string, string]): string {
   const snapshot = sealRepoSnapshot({
     formatVersion: REPO_FORMAT_VERSION,
     manifest: {
@@ -90,11 +96,11 @@ function sampleRepoJson(): string {
     payload: [
       {
         ident: "u/001",
-        data: { title: "默写", prompt: "输入 hello", answer: "hello" },
+        data: { title: "默写", prompt: "输入 hello", answer: answers[0] },
       },
       {
         ident: "u/002",
-        data: { title: "默写", prompt: "输入 world", answer: "world" },
+        data: { title: "默写", prompt: "输入 world", answer: answers[1] },
       },
     ],
     puzzles: [{
@@ -102,6 +108,43 @@ function sampleRepoJson(): string {
       source:
         '(puzzle (column (heading (get payload "title") 1) (text (get payload "prompt") \'secondary) (input "answer" "你的答案") (actions (button "submit" "提交"))) (auto-grade (dict "answer" (get payload "answer")) 4 2))',
     }],
+    algodata: [],
+  });
+  return decoder.decode(encodeRepoSnapshot(snapshot));
+}
+
+function sampleRepoJson(): string {
+  return repoJsonWithAnswers(["hello", "world"]);
+}
+
+/** 合法结构 + 语法错误的谜题来源：解码/指纹校验通过，建会话物化时才失败 */
+function repoJsonWithBrokenPuzzle(): string {
+  const snapshot = sealRepoSnapshot({
+    formatVersion: REPO_FORMAT_VERSION,
+    manifest: {
+      format_version: REPO_FORMAT_VERSION,
+      package: "bridge-broken-puzzle",
+      version: "1.0.0",
+      title: "broken puzzle",
+    },
+    typedef: {
+      common: {
+        delimiter: "/",
+        puzzles: { Typer: "typing" },
+      },
+    },
+    schedule: {
+      schedule: ["recognition"],
+      routes: { recognition: [["Typer", 1]] },
+    },
+    payload: [
+      {
+        ident: "u/001",
+        data: { title: "默写", prompt: "输入 hello", answer: "hello" },
+      },
+    ],
+    // 缺右括号：快照结构校验通过（只查非空字符串），物化时才抛错
+    puzzles: [{ name: "typing", source: '(puzzle (column (text "x"))' }],
     algodata: [],
   });
   return decoder.decode(encodeRepoSnapshot(snapshot));
@@ -434,6 +477,103 @@ Deno.test("bridge: 错误统一为 envelope", () => {
 
   const badRepo = parse(bridge.plan("{}", CONFIG));
   assertEquals(badRepo["ok"], false);
+});
+
+Deno.test("bridge: 用其它内容包的会话快照恢复 → BAD_SESSION", () => {
+  const created = parse(
+    bridge.createSession(sampleRepoJson(), CONFIG, null, null, "seed-hash"),
+  );
+  const handle =
+    (created["data"] as Record<string, unknown>)["handle"] as string;
+  const snapshot = parse(bridge.snapshot(handle))["data"] as Record<
+    string,
+    unknown
+  >;
+  bridge.dispose(handle);
+
+  // 同结构、答案不同 → 顶层 contentHash 不同；恢复时必须拒绝对不上的存档
+  const otherRepo = repoJsonWithAnswers(["hello", "changed-world"]);
+  const restored = parse(
+    bridge.createSession(
+      otherRepo,
+      CONFIG,
+      snapshot["session"] as string,
+      snapshot["algodata"] as string,
+      null,
+    ),
+  );
+  assertEquals(restored["ok"], false);
+  assertEquals(
+    (restored["error"] as Record<string, unknown>)["code"],
+    "BAD_SESSION",
+  );
+});
+
+Deno.test("bridge: 会话快照引用不存在的单元 → BAD_SESSION", () => {
+  const repoJson = sampleRepoJson();
+  const created = parse(
+    bridge.createSession(repoJson, CONFIG, null, null, "seed-missing"),
+  );
+  const handle =
+    (created["data"] as Record<string, unknown>)["handle"] as string;
+  const snapshot = parse(bridge.snapshot(handle))["data"] as Record<
+    string,
+    unknown
+  >;
+  bridge.dispose(handle);
+
+  const tampered = JSON.parse(
+    snapshot["session"] as string,
+  ) as Record<string, unknown>;
+  tampered["atomIdents"] = ["u/999"];
+  const restored = parse(
+    bridge.createSession(
+      repoJson,
+      CONFIG,
+      JSON.stringify(tampered),
+      snapshot["algodata"] as string,
+      null,
+    ),
+  );
+  assertEquals(restored["ok"], false);
+  assertEquals(
+    (restored["error"] as Record<string, unknown>)["code"],
+    "BAD_SESSION",
+  );
+});
+
+Deno.test("bridge: 谜题定义损坏 → BAD_REPO", () => {
+  const response = parse(
+    bridge.createSession(repoJsonWithBrokenPuzzle(), CONFIG),
+  );
+  assertEquals(response["ok"], false);
+  assertEquals(
+    (response["error"] as Record<string, unknown>)["code"],
+    "BAD_REPO",
+  );
+});
+
+Deno.test("bridge: 提交与 grading.mode 不匹配的交互 → BAD_INTERACTION", () => {
+  const created = parse(
+    bridge.createSession(sampleRepoJson(), CONFIG, null, null, "seed-mode"),
+  );
+  const data = created["data"] as Record<string, unknown>;
+  const handle = data["handle"] as string;
+  const state = data["state"] as Record<string, unknown>;
+  const grading = (state["instance"] as Record<string, unknown>)[
+    "grading"
+  ] as Record<string, unknown>;
+  // 提交相反的 mode：内核判分阶段会抛错，桥必须归类为 BAD_INTERACTION
+  const badInteraction = String(grading["mode"]) === "self"
+    ? JSON.stringify({ mode: "auto", values: {} })
+    : JSON.stringify({ mode: "self", rating: 5 });
+  const response = parse(bridge.submit(handle, badInteraction));
+  assertEquals(response["ok"], false);
+  assertEquals(
+    (response["error"] as Record<string, unknown>)["code"],
+    "BAD_INTERACTION",
+  );
+  bridge.dispose(handle);
 });
 
 Deno.test("bridge: reset 保持 handle 可用", () => {

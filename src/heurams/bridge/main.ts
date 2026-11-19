@@ -11,6 +11,16 @@
  *   成功: {"ok":true,"data":...}
  *   失败: {"ok":false,"error":{"code":"...","message":"..."}}
  *
+ * 错误码约定（失败 envelope 的 error.code，宿主据此决定是否清档/重试）：
+ *   BAD_CONFIG       学习配置非法（宿主回落资产默认值）
+ *   BAD_REPO         内容包/组装/谜题定义问题（不可自愈，需换内容包）
+ *   BAD_ALGODATA     用户学习状态损坏（可清档恢复）
+ *   BAD_SESSION      会话快照与当前内容不匹配或恢复失败（可清档重建）
+ *   BAD_INTERACTION  判分/交互载荷无效（可重试）
+ *   BAD_RATING       调试评分不是 0–5 整数
+ *   NO_SESSION       handle 不存在
+ *   CORE_ERROR       未分类的内部错误
+ *
  * 会话生命周期：createSession → (submit / debugRate / state / snapshot) →
  * resetSession / dispose。Dart 侧负责把 snapshot + algodata 持久化到本地存储，
  * 下次启动 createSession 时传回。
@@ -58,6 +68,7 @@ import {
   type Rating,
 } from "../models/particles/mod.ts";
 import { PuzzleLibrary } from "../puzzles/library.ts";
+import { PuzzleError } from "../puzzles/ir.ts";
 import { DEFAULT_BUDGET, withBudget } from "../lispite/budget.ts";
 import {
   formatValue,
@@ -77,7 +88,11 @@ import {
   encodeRepoSnapshot,
 } from "../repo/snapshot.ts";
 import { assertRepoIdentity } from "../repo/session.ts";
-import { type AlgodataEntry, type RepoSnapshot } from "../repo/types.ts";
+import {
+  type AlgodataEntry,
+  RepoError,
+  type RepoSnapshot,
+} from "../repo/types.ts";
 import { assertRepoSnapshot } from "../repo/snapshot.ts";
 import {
   materialIndexFromSnapshot,
@@ -217,6 +232,20 @@ function ok(data: unknown): string {
   return JSON.stringify({ ok: true, data });
 }
 
+/**
+ * 错误类 → 稳定桥错误码的兜底分类
+ *
+ * 上下文包装（{@link contextAs}）优先；这里只兜住漏包装的 repo/puzzle 错误，
+ * 保证宿主永远不会把"内容坏了"误判成通用 CORE_ERROR。
+ * MachineError 由上下文决定：恢复/快照 → BAD_SESSION、评分/交互 → BAD_INTERACTION。
+ */
+function classifiedCode(error: unknown): string | null {
+  if (error instanceof RepoError || error instanceof PuzzleError) {
+    return "BAD_REPO";
+  }
+  return null;
+}
+
 function fail(error: unknown): string {
   if (error instanceof BridgeError) {
     return JSON.stringify({
@@ -227,7 +256,7 @@ function fail(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return JSON.stringify({
     ok: false,
-    error: { code: "CORE_ERROR", message },
+    error: { code: classifiedCode(error) ?? "CORE_ERROR", message },
   });
 }
 
@@ -236,6 +265,37 @@ function wrap(fn: () => string): string {
     return fn();
   } catch (error) {
     return fail(error);
+  }
+}
+
+/**
+ * 在指定错误码上下文里执行
+ *
+ * 桥的错误码是宿主唯一可信的分支依据（清档重开 / 提示重试），因此不能靠
+ * BridgeError 之外的类型"漏"成 CORE_ERROR：
+ * - RepoError / PuzzleError 在内容/组装上下文 → BAD_REPO；
+ * - MachineError 在恢复/快照上下文 → BAD_SESSION；
+ * - 判分/交互上下文 → BAD_INTERACTION。
+ *
+ * 已经是 BridgeError 的错误原样抛出（如 BAD_CONFIG / BAD_ALGODATA / NO_SESSION），
+ * 保留其 code 与 message；其余错误保留 message 与 cause。
+ */
+function contextAs<T>(code: string, fn: () => T): T {
+  try {
+    return fn();
+  } catch (cause) {
+    if (cause instanceof BridgeError) throw cause;
+    throw new BridgeError(code, errorText(cause), { cause });
+  }
+}
+
+/** 同 {@link contextAs}，直接产出 envelope（只读 API 用） */
+function wrapAs(code: string, fn: () => string): string {
+  try {
+    return fn();
+  } catch (cause) {
+    if (cause instanceof BridgeError) return fail(cause);
+    return fail(new BridgeError(code, errorText(cause), { cause }));
   }
 }
 
@@ -570,21 +630,29 @@ function restoreSession(
       { cause },
     );
   }
-  assertRepoIdentity(stored.machine, repo);
-
-  const atoms = materializeAtoms(
-    repo,
-    assemblyOptions(config),
-    stored.atomIdents,
+  // 谜题来源损坏属于内容问题（BAD_REPO）；其余恢复失败一律 BAD_SESSION，
+  // 宿主据此"清档重建"即可自愈，而不是卡在不可恢复的错误卡片上。
+  const puzzles = contextAs(
+    "BAD_REPO",
+    () => PuzzleLibrary.fromSources(repo.puzzles),
   );
-  const machine = LearningMachine.fromSnapshot(
-    stored.machine,
-    new Map(atoms.map((atom) => [atom.ident, atom])),
-    {
-      random: Math.random,
-      puzzles: PuzzleLibrary.fromSources(repo.puzzles),
-      puzzleDefaults: config.puzzleDefaults,
-    },
+
+  const atoms = contextAs("BAD_SESSION", () => {
+    assertRepoIdentity(stored.machine, repo);
+    return materializeAtoms(repo, assemblyOptions(config), stored.atomIdents);
+  });
+  const machine = contextAs(
+    "BAD_SESSION",
+    () =>
+      LearningMachine.fromSnapshot(
+        stored.machine,
+        new Map(atoms.map((atom) => [atom.ident, atom])),
+        {
+          random: Math.random,
+          puzzles,
+          puzzleDefaults: config.puzzleDefaults,
+        },
+      ),
   );
   return { repo, atoms, machine };
 }
@@ -783,13 +851,19 @@ function createSessionInternal(
   const algodata = decodeAlgodata(algodataJson);
   if (algodata !== null) {
     repo.algodata = algodata;
-    assertRepoSnapshot(repo, { verifyContentHash: false });
+    contextAs(
+      "BAD_REPO",
+      () => assertRepoSnapshot(repo, { verifyContentHash: false }),
+    );
   }
 
-  const prepared = prepareSummary(repo, config);
+  const prepared = contextAs("BAD_REPO", () => prepareSummary(repo, config));
   const session = sessionJson === null || sessionJson === undefined ||
       sessionJson === ""
-    ? startSession(repo, config, prepared, seed ?? undefined)
+    ? contextAs(
+      "BAD_REPO",
+      () => startSession(repo, config, prepared, seed ?? undefined),
+    )
     : restoreSession(repo, config, sessionJson);
 
   const handle = handleFor();
@@ -847,8 +921,11 @@ function submitInternal(handle: string, interactionJson: string): string {
       cause,
     });
   }
-  const outcome = running.session.machine.reportInteraction(
-    interaction as never,
+  // 判分/交互失败（提交了错误 mode、当前无题可判等）→ BAD_INTERACTION：
+  // 宿主按"这次提交内核无法识别"提示并允许重试。
+  const outcome = contextAs(
+    "BAD_INTERACTION",
+    () => running.session.machine.reportInteraction(interaction as never),
   );
   // 重新从 repo.algodata（含本次写穿）做一次轻量摘要，保证 PLAN 数字不过期。
   // summarizeRepo/materializeAtoms 是两批 Electron，不能复用旧摘要。
@@ -865,7 +942,8 @@ function submitInternal(handle: string, interactionJson: string): string {
 function debugRateInternal(handle: string, ratingValue: unknown): string {
   const running = requireSession(handle);
   const rating = validateRating(ratingValue);
-  running.session.machine.report(rating);
+  // 越过当前题直接上报评分：同一台机器上的交互错误同样归 BAD_INTERACTION。
+  contextAs("BAD_INTERACTION", () => running.session.machine.report(rating));
   running.plan = prepareSummary(running.repo, running.config).plan;
   return ok({
     rating,
@@ -877,19 +955,23 @@ function debugRateInternal(handle: string, ratingValue: unknown): string {
 }
 
 function snapshotInternal(handle: string): string {
-  const running = requireSession(handle);
-  const stored = createStoredSession(
-    running.session.machine.snapshot(),
-    running.session.atoms.map((atom) => atom.ident),
-  );
-  const sessionBytes = jsonCodec.encode(stored as unknown as JsonValue);
-  const algodataBytes = jsonCodec.encode(
-    running.repo.algodata as unknown as JsonValue,
-  );
-  return ok({
-    // session 用 jsonCodec 文本：Infinity/NaN 可保真，宿主原样存储/传回。
-    session: decoder.decode(sessionBytes),
-    algodata: decoder.decode(algodataBytes),
+  // 快照序列化失败（机器快照不合法等）→ BAD_SESSION：同一份会话存档不可信，
+  // 宿主应清档重开而不是保留半坏状态。
+  return wrapAs("BAD_SESSION", () => {
+    const running = requireSession(handle);
+    const stored = createStoredSession(
+      running.session.machine.snapshot(),
+      running.session.atoms.map((atom) => atom.ident),
+    );
+    const sessionBytes = jsonCodec.encode(stored as unknown as JsonValue);
+    const algodataBytes = jsonCodec.encode(
+      running.repo.algodata as unknown as JsonValue,
+    );
+    return ok({
+      // session 用 jsonCodec 文本：Infinity/NaN 可保真，宿主原样存储/传回。
+      session: decoder.decode(sessionBytes),
+      algodata: decoder.decode(algodataBytes),
+    });
   });
 }
 
@@ -919,7 +1001,10 @@ const bridge = {
     configJson?: string | null,
     algodataJson?: string | null,
   ): string {
-    return wrap(() => getPlan(repoJson, configJson, algodataJson));
+    return wrapAs(
+      "BAD_REPO",
+      () => getPlan(repoJson, configJson, algodataJson),
+    );
   },
   lispiteEval(source: string): string {
     return wrap(() => lispiteEvalInternal(source));
@@ -939,16 +1024,19 @@ const bridge = {
     algodataJson?: string | null,
     limit?: number | null,
   ): string {
-    return wrap(() => getOverview(repoJson, configJson, algodataJson, limit));
+    return wrapAs(
+      "BAD_REPO",
+      () => getOverview(repoJson, configJson, algodataJson, limit),
+    );
   },
   inspectRepo(repoJson: string): string {
-    return wrap(() => inspectRepoInternal(repoJson));
+    return wrapAs("BAD_REPO", () => inspectRepoInternal(repoJson));
   },
   materialIndex(repoJson: string): string {
-    return wrap(() => materialIndexInternal(repoJson));
+    return wrapAs("BAD_REPO", () => materialIndexInternal(repoJson));
   },
   materialText(repoJson: string, name: string): string {
-    return wrap(() => materialTextInternal(repoJson, name));
+    return wrapAs("BAD_REPO", () => materialTextInternal(repoJson, name));
   },
   createSession(
     repoJson: string,
@@ -957,14 +1045,16 @@ const bridge = {
     algodataJson?: string | null,
     seed?: string | null,
   ): string {
-    return wrap(() =>
-      createSessionInternal(
-        repoJson,
-        configJson,
-        sessionJson,
-        algodataJson,
-        seed,
-      )
+    return wrapAs(
+      "BAD_REPO",
+      () =>
+        createSessionInternal(
+          repoJson,
+          configJson,
+          sessionJson,
+          algodataJson,
+          seed,
+        ),
     );
   },
   state(handle: string): string {
@@ -980,7 +1070,7 @@ const bridge = {
     return wrap(() => snapshotInternal(handle));
   },
   resetSession(handle: string): string {
-    return wrap(() => resetInternal(handle));
+    return wrapAs("BAD_REPO", () => resetInternal(handle));
   },
   dispose(handle: string): string {
     return wrap(() => {
@@ -989,7 +1079,7 @@ const bridge = {
     });
   },
   encodeRepo(snapshotJson: string): string {
-    return wrap(() => {
+    return wrapAs("BAD_REPO", () => {
       const snapshot = decodeSnapshot(snapshotJson);
       return ok({ snapshot: decoder.decode(encodeRepoSnapshot(snapshot)) });
     });
