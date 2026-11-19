@@ -189,7 +189,7 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
 - 调度：`models/algorithms/`（SM-2 / NSP-0 / SM-15M / FSRS + registry）；
 - 会话：`machine/session_store.ts` + Deno/OPFS store（algodata + machine
   快照）；
-- 验证：CI（`.github/workflows/ci.yml`）+ 638 个测试。
+- 验证：CI（`.github/workflows/ci.yml`）+ 663 个测试。
 
 ## 已知边界（非核心）
 

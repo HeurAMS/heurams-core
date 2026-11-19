@@ -19,7 +19,7 @@
 
 1. HeurAMS Core 是新 v3 学习内核（Deno + TypeScript，约 26k
    行非测试代码），已完成「内容 → 配置 → 选材 → 算法 → 会话机 → 谜题 IR → 判分 →
-   状态持久化 → 分发打包」的完整闭环；全量 638 个测试通过（交接后修复了一批
+   状态持久化 → 分发打包」的完整闭环；全量 663 个测试通过（交接后修复了一批
    P0/P1，见 §11），check / lint / fmt / test 与 CI 一致。
 2. KiriMemo 是 Flutter 客户端（独立 git 仓库，约 22k 行
    Dart），把内核编译成单文件 JS 通过 QuickJS / dart:js_interop 调用；全量 758
