@@ -156,7 +156,10 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
 - ✅ 附带资料：materials（`.md` / `.txt`）随内容包分发，payload `ref` 引用
   1-based / UTF-16 / 半开区间；非空 materials 纳入 contentHash，bridge 暴露
   `materialIndex` / `materialText` / `state.materials`；
-- ✅ puzzles：IR v1、Lisp DSL、legacy `__origin__` 三型适配、权威判分、物化；
+- ✅ puzzles：IR v1、`materializerVersion` 语义版本（旧题面按 seed 重建）、 Lisp
+  DSL、legacy `__origin__` 三型适配、权威判分、物化；
+- ✅ cloze 词库语义：单空回退文本输入、多空 bank = 答案词多重集合、占用按值
+  次数判定（TUI/Web 点选参考实现 + 真实 IR fixture 跨端 conformance）；
 - ✅ TUI 参考渲染器 + cngk 真实复习 demo；
 - ✅ Web IR 渲染器 + server demo（真实 cngk 会话或三型 showcase）；
 - ✅ 浏览器/Deno 都能只靠 IR 渲染，不执行 Lisp；
@@ -190,7 +193,7 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
 - 调度：`models/algorithms/`（SM-2 / NSP-0 / SM-15M / FSRS + registry）；
 - 会话：`machine/session_store.ts` + Deno/OPFS store（algodata + machine
   快照）；
-- 验证：CI（`.github/workflows/ci.yml`）+ 663 个测试。
+- 验证：CI（`.github/workflows/ci.yml`）+ `deno task test`（全绿）。
 
 ## 已知边界（非核心）
 
@@ -198,13 +201,14 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
   zip/压缩、增量下载、自动更新/回滚； `repo:pack` 目前是本地目录产物。
 - Web/移动端只有参考实现（TUI + Web），还没有正式产品级前端；IR
   版本升级策略待定。
-- cngk 仍走 legacy `__origin__` 适配；可以逐步迁移到
-  `puzzles/*.lisp`，尚未做跨前端 conformance 套件。
-- cloze 的 `bank`（选词词库）当前只含答案词且不去重（没有干扰项），单空题
-  等于直接给答案；TUI/Web 参考前端尚未渲染 bank，只有 KiriMemo 实现了点选填空。
-  产品语义与跨端 conformance 仍待收口。
+- cngk 仍走 legacy `__origin__` 适配；可以逐步迁移到 `puzzles/*.lisp`。跨前端
+  conformance 套件已经从 cloze 起步（见
+  `src/heurams/conformance/`），但尚未覆盖 recognition/mcq。
+- cloze 词库语义已收口（`materializerVersion = 2`）：单空题不生成 bank、多空
+  bank 只含答案词（重复答案保留多份）、占用按值次数判定；TUI/Web 参考前端与
+  KiriMemo 都按该契约实现。限制仍在：Lisp DSL 的 cloze 原语还不能生成 bank。
 - FSRS 使用 `npm:ts-fsrs@4` 默认参数，和经典 `py-fsrs` 的短期间隔/`fsrs_step`
   语义有差异；属性测试实测 `maximum_interval=36500` 封顶附近间隔可达 36500~36502
-  （due 仍严格单调）； SM-15M 的跨卡共享统计改为单卡 algodata 序列化；NSP-0 按旧 TS
-  约定维护 `real_rept`。
+  （due 仍严格单调）； SM-15M 的跨卡共享统计改为单卡 algodata 序列化；NSP-0 按旧
+  TS 约定维护 `real_rept`。
 - `infra/` 是早期工具，独立于学习主线；`arm/` 已移除。

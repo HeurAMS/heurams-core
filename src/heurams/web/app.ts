@@ -23,6 +23,7 @@ import {
   buildFinishedMessage,
   buildProgressText,
   describeError,
+  hasClozeBank,
   hasSubmitButton,
   parseInteractionResponse,
   parseWebPuzzleState,
@@ -255,6 +256,9 @@ class WebApp {
       this.#elements.footerHint.textContent = hasSubmitButton(instance.view)
         ? "点击 0–5 选择记忆程度，再按 Enter 或点「提交」。"
         : "点击 0–5 记忆程度即提交自评；展开提示可先确认答案。";
+    } else if (hasClozeBank(instance.view)) {
+      this.#elements.footerHint.textContent =
+        "先点词库里的词填入空位（点已填的空位可清空），再按 Enter 或点「提交」。";
     } else {
       this.#elements.footerHint.textContent =
         "填写/选择答案后，按 Enter 或点「提交」；折叠的提示可点击展开。";

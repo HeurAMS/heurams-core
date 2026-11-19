@@ -1,0 +1,95 @@
+{
+  "irVersion": 1,
+  "materializerVersion": 2,
+  "id": "conformance/single-blank:0:0",
+  "kind": "cloze",
+  "seed": "conformance-seed",
+  "needs": [
+    {
+      "path": "puzzles.FillBlank.__origin__",
+      "value": "cloze"
+    },
+    {
+      "path": "puzzles.FillBlank.text",
+      "value": "临安/春雨/初霁/"
+    },
+    {
+      "path": "puzzles.FillBlank.delimiter",
+      "value": "/"
+    },
+    {
+      "path": "puzzles.FillBlank.min_denominator",
+      "value": 2
+    },
+    {
+      "path": "puzzles.FillBlank.__hint__",
+      "value": ""
+    }
+  ],
+  "data": {
+    "text": "临安/春雨/初霁/",
+    "delimiter": "/",
+    "minDenominator": 2
+  },
+  "view": {
+    "type": "column",
+    "gap": "md",
+    "children": [
+      {
+        "type": "cloze",
+        "tokens": [
+          {
+            "type": "text",
+            "text": "临安"
+          },
+          {
+            "type": "text",
+            "text": "春雨"
+          },
+          {
+            "type": "blank",
+            "id": "blank-0",
+            "width": 2
+          }
+        ],
+        "size": "md"
+      },
+      {
+        "type": "actions",
+        "children": [
+          {
+            "type": "button",
+            "action": "submit",
+            "label": "提交",
+            "tone": "primary"
+          },
+          {
+            "type": "button",
+            "action": "reset",
+            "label": "重置",
+            "tone": "neutral"
+          }
+        ]
+      }
+    ]
+  },
+  "grading": {
+    "mode": "auto",
+    "expected": {
+      "blank-0": "初霁"
+    },
+    "normalize": [
+      "trim"
+    ],
+    "rating": {
+      "correct": 4,
+      "wrong": 2
+    }
+  },
+  "capabilities": [
+    "actions",
+    "button",
+    "cloze",
+    "column"
+  ]
+}

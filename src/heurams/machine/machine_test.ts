@@ -20,6 +20,10 @@ import {
   type SchedulableAtom,
 } from "../models/particles/mod.ts";
 import {
+  type ClozeViewNode,
+  PUZZLE_MATERIALIZER_VERSION,
+} from "../puzzles/ir.ts";
+import {
   ADVANCE_RATING,
   Expander,
   ExpanderState,
@@ -796,6 +800,77 @@ Deno.test("Machine: 旧快照缺 position.puzzle 时按 seed 重新物化同一�
   runToEnd(machine);
   runToEnd(restored);
   assertEquals(machine.snapshot(), restored.snapshot());
+});
+
+Deno.test("Machine: 冻结题面物化版本缺失/过旧时按 seed 重建，当前版本原样使用", () => {
+  // 单空 cloze：当前物化器不生成 bank（旧物化器会给唯一候选）
+  const puzzles: JsonObject = {
+    Cloze: {
+      __origin__: "cloze",
+      text: "临安/春雨/初霁/",
+      delimiter: "/",
+      min_denominator: 2,
+      __hint__: "",
+    },
+  };
+  const { atom } = makeAtom("a", { activated: true, puzzles });
+  const machine = LearningMachine.create([atom], {
+    random: () => 0.5,
+    seed: "rebuild-seed",
+  });
+  const current = machine.puzzle;
+  assert(current !== null);
+  assertEquals(current.materializerVersion, PUZZLE_MATERIALIZER_VERSION);
+  // 单空题的当前题面没有 bank
+  const children = current.view.type === "column" ? current.view.children : [];
+  const clozeNode = children.find((child): child is ClozeViewNode =>
+    child.type === "cloze"
+  );
+  assert(clozeNode !== undefined);
+  assertEquals(clozeNode.bank, undefined);
+
+  // 分别模拟：缺少版本字段 / 旧版本号（两种都应重建）
+  for (const staleVersion of [undefined, 1] as const) {
+    const decoded = jsonCodec.decode(
+      jsonCodec.encode(machine.snapshot() as unknown as JsonValue),
+    ) as unknown as MachineSnapshot;
+    const frozen = decoded.position.puzzle as unknown as Record<
+      string,
+      unknown
+    >;
+    assert(frozen !== null && typeof frozen === "object");
+    if (staleVersion === undefined) {
+      delete frozen["materializerVersion"];
+    } else {
+      frozen["materializerVersion"] = staleVersion;
+    }
+    // 旧题面内容与当前语义不同（例如单空也带 bank）；重建后应完全一致。
+    frozen["view"] = { type: "text", text: "旧题面残留" };
+
+    const restored = LearningMachine.fromSnapshot(
+      decoded,
+      new Map<string, SchedulableAtom>([[atom.ident, atom]]),
+      { random: () => 0.5 },
+    );
+    assertEquals(restored.puzzle, current);
+    assertEquals(restored.snapshot(), machine.snapshot());
+  }
+
+  // 当前版本：冻结题面被信任（assert 校验后原样使用），不重新物化。
+  const trusted = jsonCodec.decode(
+    jsonCodec.encode(machine.snapshot() as unknown as JsonValue),
+  ) as unknown as MachineSnapshot;
+  const trustedFrozen = trusted.position.puzzle as unknown as Record<
+    string,
+    unknown
+  >;
+  trustedFrozen["data"] = { marker: "冻结题面" };
+  const kept = LearningMachine.fromSnapshot(
+    trusted,
+    new Map<string, SchedulableAtom>([[atom.ident, atom]]),
+    { random: () => 0.5 },
+  );
+  assertEquals(kept.puzzle?.data, { marker: "冻结题面" });
 });
 
 Deno.test("端到端: Lispite 模板展开 + SM-2 + 机器完整会话", () => {

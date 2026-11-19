@@ -20,9 +20,13 @@ export class RemoteSnapshotRepoStore implements RepoStore {
   readonly baseUrl: string;
   readonly options: RemoteFetchOptions;
 
+  /**
+   * 安装外部内容包的安全默认：**要求 Ed25519 签名**（未签名直接拒绝）。
+   * 仅本地/受信分发需要兼容旧包时显式传 `{ verify: false }`（不推荐）。
+   */
   constructor(baseUrl: string, options: RemoteFetchOptions = {}) {
     this.baseUrl = baseUrl;
-    this.options = options;
+    this.options = { verify: true, ...options };
   }
 
   load(): Promise<RepoSnapshot> {

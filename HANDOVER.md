@@ -19,8 +19,9 @@
 
 1. HeurAMS Core 是新 v3 学习内核（Deno + TypeScript，约 26k
    行非测试代码），已完成「内容 → 配置 → 选材 → 算法 → 会话机 → 谜题 IR → 判分 →
-   状态持久化 → 分发打包」的完整闭环；全量 663 个测试通过（交接后修复了一批
-   P0/P1，见 §11），check / lint / fmt / test 与 CI 一致。
+   状态持久化 → 分发打包」的完整闭环；全量 `deno task test`
+   通过（交接后修复了一批 P0/P1，见 §11），check / lint / fmt / test 与 CI
+   一致。
 2. KiriMemo 是 Flutter 客户端（独立 git 仓库，约 22k 行
    Dart），把内核编译成单文件 JS 通过 QuickJS / dart:js_interop 调用；全量 758
    个测试通过（20 个环境相关用例默认跳过，交接后修复见 §11），dart analyze
@@ -35,11 +36,13 @@
 1. 真机 smoke（唯一还没做的验收）：在 KiriMemo 真机/模拟器上跑「首次安装 →
    学一题 → 杀进程 → 重启 → 进度仍在」。core/bridge 层已用真实内容包验证
    algodata 写回与恢复（§11.2）。
-2. 决策 cloze 词库语义（§5.5）：词库仍只含答案词（单空题等于泄题）、TUI/Web
-   不渲染 bank、core 无题面物化版本号；KiriMemo 的自动提交边界已修（无 bank
-   保留提交按钮），但产品语义仍需拍板。
-3. 收口剩余 P1/P2：快照/路由校验缺口（§5.9）、cloze 跨端
-   conformance、SM-15M/QuickJS 性能、剩余 R 项（§5.10）与文档卫生。
+2. ~~决策 cloze 词库语义（§5.5）~~ → **2026-11-20 已收口**：单空题回退文本
+   输入、多空 bank = 答案词多重集合（重复答案保留多份）、占用按值的使用次数
+   判定；`PuzzleInstance.materializerVersion = 2` 成为题面物化语义版本，旧存档
+   由 core 恢复时确定性重建。详见 §5.5「收口记录」与
+   `src/heurams/conformance/README.md`。
+3. 收口剩余 P1/P2：快照/路由校验缺口（§5.9）、SM-15M/QuickJS 性能、剩余 R 项
+   （§5.10）与文档卫生；跨前端 conformance 已从 cloze 起步（fixture 可复用）。
 
 硬事实速查（2026-11-14 修复后）：
 
@@ -637,6 +640,9 @@ true，可信本地内容包可关）；内部合并重复哈希为「算一次�
 
 ### 5.5 P1：cloze 词库跨端契约未收口（产品语义需先决策）
 
+> **2026-11-20 已收口。** 下面是交接时的现状与证据（保留作背景），最终决策与
+> 跨端契约见本节末尾「收口记录」。
+
 现状与证据：
 
 - IR 新增可选
@@ -660,6 +666,44 @@ true，可信本地内容包可关）；内部合并重复哈希为「算一次�
    bank、回退文本输入」并写进 README/测试。
 3. 是否在 core 增加题面物化版本（PuzzleInstance.materializerVersion 或
    MachineSnapshot 里的 puzzleVersion），让所有宿主不再各自造本地版本号。
+
+#### 收口记录（2026-11-20）
+
+**产品决策（core 已实现，KiriMemo / 其他宿主按此对齐）**：
+
+1. **单空 cloze 回退文本输入**：bank 只在空位 >= 2 时生成（单一候选 = 泄题）。
+   `CLOZE_BANK_MIN_BLANKS = 2`；前端对单空/缺 bank 的题面必须走文本输入。
+2. **多空 bank = 答案词的多重集合**：每个空位恰好一个词，重复答案保留多份，
+   不含干扰词；顺序由 seed 确定性打乱。IR 校验拒绝"单空 + bank"与 "bank 数量 !=
+   空位数"（含被去重的旧形态）。
+3. **占用按值的使用次数判定**：可选当且仅当 `已用次数 < bank 中该值次数`；
+   禁止按 bank 下标记占用、禁止把 bank 去重——这是"两个同答案空位填不满"
+   卡死的根因。core 共享实现：`src/heurams/puzzles/bank.ts`。
+4. **题面物化版本**：`PuzzleInstance.materializerVersion`（整数，当前 `2`）。
+   `irVersion`（当前 1）只约束视图/判分形状；`materializerVersion` 约束语义。
+   `assertPuzzleInstance()` 拒绝缺失/过旧版本； `LearningMachine.fromSnapshot()`
+   对旧冻结题面按 `(seed, 题 id)` 确定性重建； bridge 的
+   `state.instance`（createSession/submit/state）与 snapshot 的
+   `machine.position.puzzle` 原样暴露该字段。**宿主不再自造
+   `kCorePuzzleBankVersion`**：KiriMemo 可改为读
+   `state.instance.materializerVersion` （其旧常量 2 与 core
+   当前值语义一致），旧存档不需要宿主先丢 sessionJson。
+
+**参考前端**：TUI 实现数字键选词（填入最左空位）+ Backspace 撤回最后空位； Web
+实现点词填空 + 点已填空位清空；两条路径与 `bank.ts` 单点语义一致。
+
+**Conformance**：`src/heurams/conformance/` 落盘真实 IR fixture （单空 /
+多空 / 重复答案 / 带 materials 的 repo），TUI 与 Web 对同一份 fixture
+断言渲染可选词、交互与判分一致；fixture 可用 `conformance/generate.ts`
+重生成（仅在有意升级 `materializerVersion` 时），详见该目录 README。
+
+**测试**：`bank_test.ts`、`ir_test.ts`（版本/单空/数量校验）、
+`legacy_test.ts`（单空无 bank、重复答案多份）、`machine_test.ts`（旧版本题面
+重建）、`tui_test.ts`（点选/撤回/值用完）、`web/renderer_test.ts`（hasBank/
+交互转录/旧版本拒绝）、`conformance/conformance_test.ts`（跨端）。
+
+**遗留**：Lisp DSL 的 cloze 原语仍不能生成 bank（需要新原语/版本升级）；
+conformance 目前只覆盖 cloze。
 
 跨前端 conformance 测试集（puzzles/README 已列为 TODO）是这条线的收口标志。
 
@@ -1660,9 +1704,9 @@ push。
 
 ### 11.3 明确遗留（未在本次修复）
 
-- cloze 产品语义（§5.5）：bank 仍只含答案词、单空题等于泄题、不去重；TUI/Web
-  仍不渲染 bank；core 仍没有题面物化版本号（KiriMemo 继续用
-  `kCorePuzzleBankVersion` 兜底）。需要产品决策 + 跨端 conformance。
+- ~~cloze 产品语义（§5.5）~~：2026-11-20 已收口（单空回退文本输入、多空 bank
+  为答案多重集合、占用按值次数、`materializerVersion = 2`、TUI/Web 点选 + 跨端
+  conformance）。收口细节见 §5.5「收口记录」。
 - KiriMemo 真机/模拟器 smoke 未做（本次只做 Dart 测试、Dart analyze 与内核 JS
   探针）。
 - §5.9 剩余快照/路由校验缺口：Procession.route/name、Router.state 枚举与
@@ -1675,7 +1719,26 @@ push。
   桌面；QuickJS 会更明显）。正确性优先，后续可考虑脏标记或环境快照优化。
 - KiriMemo web 分支（dart:js_interop）不在 dart analyze 覆盖内，未验证。
 
-### 11.4 改动状态与提交建议
+### 11.4 2026-11-20 增量：cloze 语义收口 + materializerVersion + 跨端 conformance
+
+本节只记录本次**增量**（不改写前文历史结论）：
+
+- 新增 `puzzles/bank.ts`：单空回退/多空点选/占用按值次数的唯一语义实现；
+- `PuzzleInstance.materializerVersion = 2`（`ir.ts`），进入 IR 校验；
+  `LearningMachine.fromSnapshot()` 对旧冻结题面按 `(seed, 题 id)` 确定性重建；
+- legacy cloze：单空不生成 bank；多空 bank 保留重复答案；IR 校验拒绝单空 bank
+  与数量不符；
+- TUI：多空词库数字选词 + Backspace 撤回；单空/无 bank 文本输入；
+- Web：主渲染器词库点选 + 点空位清空；单空/无 bank 文本输入；`hasClozeBank`
+  用于页面提示；
+- `conformance/`：真实 IR fixture（单空/多空/重复答案/带 materials）
+  + TUI/Web 同批断言 + 生成器（fixture 可被 KiriMemo 复用）；
+- 验证：`deno task check/lint/fmt:check` 全绿，`deno task test` 通过； bridge
+  协议 schema 已由并行任务登记 `materializerVersion`；
+- 文档：`puzzles/README.md`、`web/README.md`、根 README、本 HANDOVER
+  §5.5/§11.3、 `docs/handover/03-machine-puzzles.md` 增补。
+
+### 11.5 改动状态与提交建议
 
 用户明确：本地 git 即可，不
 push。本次所有源码/测试/文档改动已在两个仓库本地提交：
@@ -1708,7 +1771,8 @@ assets/core/heurams-core.js 与内核一致。
 1. 先修 P0 数据落盘（否则 KiriMemo 的学习进度没有意义）；
 2. 用「真实 IR + 真实内容包」补齐回归测试与真机 smoke，替代当前的假 IR/预置
    algodata 测试；
-3. 对 cloze 词库与阶段进度做一次产品决策并跨仓收口；
+3. ~~对 cloze 词库与阶段进度做一次产品决策并跨仓收口~~（cloze 已于 2026-11-20
+   收口；阶段进度按真实 stage* 字段继续对齐）；
 4. 最后统一文档与工程卫生，把「已知边界」变成「明确约束」。
 
 祝接手顺利。

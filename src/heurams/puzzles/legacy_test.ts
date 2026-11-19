@@ -17,6 +17,7 @@ import {
   type ColumnViewNode,
   DEFAULT_SELF_RATE_OPTIONS,
   PUZZLE_IR_VERSION,
+  PUZZLE_MATERIALIZER_VERSION,
   puzzleCapabilities,
   PuzzleError,
   type PuzzleGrading,
@@ -128,6 +129,7 @@ function materialize(
   const result = materializeLegacyPuzzle(context);
   const instance: PuzzleInstance = {
     irVersion: PUZZLE_IR_VERSION,
+    materializerVersion: PUZZLE_MATERIALIZER_VERSION,
     id: context.id,
     kind: result.kind,
     seed: context.seed,
@@ -339,8 +341,22 @@ Deno.test("cloze: 按分隔符挖空并给出正确答案", () => {
   assertEquals(words, ["临安", "春雨", "初霁"]);
 });
 
-Deno.test("cloze: 词库只放答案词，顺序打乱且可复现", () => {
+Deno.test("cloze: 单空题不生成 bank（回退文本输入，避免唯一候选泄题）", () => {
   const { result } = materialize(clozeDefinition);
+  assertEquals(clozeBlankCount(result), 1);
+  const clozeNode = clozeNodeOf(result);
+  assertEquals(clozeNode.bank, undefined);
+  assertEquals(clozeNode.label, undefined);
+});
+
+Deno.test("cloze: 多空题词库只放答案词，顺序打乱且可复现", () => {
+  const multi = {
+    ...clozeDefinition,
+    text: "临安/春雨/初霁/宋词/",
+    min_denominator: 2,
+  };
+  const { result } = materialize(multi);
+  assertEquals(clozeBlankCount(result), 2);
   const grading = expectAutoGrading(result.draft.grading);
   const clozeNode = clozeNodeOf(result);
   assert(clozeNode.bank !== undefined);
@@ -348,8 +364,37 @@ Deno.test("cloze: 词库只放答案词，顺序打乱且可复现", () => {
   const answers = Object.values(grading.expected);
   assertEquals(bank.length, answers.length);
   assertEquals([...bank].sort(), [...answers].sort());
-  const again = materialize(clozeDefinition);
+  const again = materialize(multi);
   assertEquals(clozeNodeOf(again.result).bank, bank);
+});
+
+Deno.test("cloze: 重复答案在 bank 里保留多份（按值使用次数占用）", () => {
+  // 全部挖空：3 个空，答案是 ha / ha / ho —— 两个同答案空位必须都能完成。
+  const { result, instance } = materialize({
+    ...clozeDefinition,
+    text: "ha/ha/ho/",
+    min_denominator: 1,
+  });
+  assertEquals(clozeBlankCount(result), 3);
+  const clozeNode = clozeNodeOf(result);
+  assert(clozeNode.bank !== undefined);
+  const counts = new Map<string, number>();
+  for (const word of clozeNode.bank) {
+    counts.set(word, (counts.get(word) ?? 0) + 1);
+  }
+  assertEquals(counts.get("ha"), 2);
+  assertEquals(counts.get("ho"), 1);
+
+  // 两个空都填 ha 也能判对（判分按 slot 独立比较，不要求 bank 下标唯一）。
+  const grading = expectAutoGrading(instance.grading);
+  const slots = Object.keys(grading.expected);
+  const values: Record<string, string> = {
+    [slots[0]]: "ha",
+    [slots[1]]: "ha",
+    [slots[2]]: "ho",
+  };
+  const outcome = gradePuzzle(instance, { mode: "auto", values });
+  assertEquals(outcome.correct, true);
 });
 
 Deno.test("cloze: 挖空数按 min_denominator 计算并夹紧", () => {
@@ -631,6 +676,7 @@ Deno.test("legacy: id/seed/kind 原样保留，上下文不被修改", () => {
 
   const instance: PuzzleInstance = {
     irVersion: PUZZLE_IR_VERSION,
+    materializerVersion: PUZZLE_MATERIALIZER_VERSION,
     id: context.id,
     kind: result.kind,
     seed: context.seed,

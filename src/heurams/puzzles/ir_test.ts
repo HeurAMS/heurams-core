@@ -12,6 +12,7 @@ import type { JsonObject } from "../core/mod.ts";
 import {
   assertPuzzleInstance,
   PUZZLE_IR_VERSION,
+  PUZZLE_MATERIALIZER_VERSION,
   puzzleCapabilities,
   PuzzleError,
   type PuzzleGrading,
@@ -25,6 +26,7 @@ const SELF_GRADING: PuzzleGrading = { mode: "self" };
 function instanceWith(view: ViewNode, data: JsonObject = {}): PuzzleInstance {
   return {
     irVersion: PUZZLE_IR_VERSION,
+    materializerVersion: PUZZLE_MATERIALIZER_VERSION,
     id: "atom:0:0",
     kind: "test",
     seed: "seed-1",
@@ -73,8 +75,10 @@ Deno.test("IR 校验: 合法的可选枚举/布尔字段全部通过", () => {
         tokens: [
           { type: "text", text: "前缀" },
           { type: "blank", id: "b1", width: 4, placeholder: "____" },
+          { type: "text", text: "与" },
+          { type: "blank", id: "b2", width: 4 },
         ],
-        bank: ["答案"],
+        bank: ["答案", "答案"],
       },
       {
         type: "choices",
@@ -245,4 +249,66 @@ Deno.test("IR 校验: 合法字段为 undefined 时不受影响", () => {
     ],
   };
   assertPuzzleInstance(instanceWith(view) as unknown);
+});
+
+Deno.test("IR 校验: materializerVersion 缺失/过旧被拒绝，当前版本通过", () => {
+  const view: ViewNode = { type: "text", text: "x" };
+  const instance = instanceWith(view);
+  assertEquals(instance.materializerVersion, PUZZLE_MATERIALIZER_VERSION);
+
+  const missing: Record<string, unknown> = { ...instance };
+  delete missing["materializerVersion"];
+  assertThrows(
+    () => assertPuzzleInstance(missing),
+    PuzzleError,
+    "materializerVersion 缺失",
+  );
+
+  assertThrows(
+    () =>
+      assertPuzzleInstance({
+        ...instance,
+        materializerVersion: PUZZLE_MATERIALIZER_VERSION - 1,
+      }),
+    PuzzleError,
+    "题面物化版本过旧",
+  );
+});
+
+Deno.test("IR 校验: bank 只允许多空且每个空位恰好一个词", () => {
+  const blank = (id: string) => ({ type: "blank" as const, id });
+  // 单空 + bank = 唯一候选泄题，物化器/前端契约都不允许
+  assertThrows(
+    () =>
+      assertPuzzleInstance(
+        instanceWith({
+          type: "cloze",
+          tokens: [blank("b1")],
+          bank: ["答案"],
+        }) as unknown,
+      ),
+    PuzzleError,
+    "只允许出现在多空",
+  );
+  // 多空但 bank 数量与空位数不一致（例如重复答案被去重）也不合法
+  assertThrows(
+    () =>
+      assertPuzzleInstance(
+        instanceWith({
+          type: "cloze",
+          tokens: [blank("b1"), blank("b2")],
+          bank: ["答案"],
+        }) as unknown,
+      ),
+    PuzzleError,
+    "每个空位恰好一个答案词",
+  );
+  // 重复答案按次数保留是合法语义
+  assertPuzzleInstance(
+    instanceWith({
+      type: "cloze",
+      tokens: [blank("b1"), blank("b2")],
+      bank: ["答案", "答案"],
+    }) as unknown,
+  );
 });

@@ -96,6 +96,11 @@ export interface RemoteFetchOptions {
    */
   timeoutMs?: number;
   /**
+   * 单个文件响应体上限（字节，默认 64 MiB）。超过时先看 content-length，
+   * 缺失则流式累计，超限立即取消读取并抛 {@link RepoError}。
+   */
+  maxBytes?: number;
+  /**
    * 验签策略（三态）：
    *
    * - `false`：完全不验签（有签名文件也只解析不验证，便于离线/兼容场景）；
@@ -107,6 +112,19 @@ export interface RemoteFetchOptions {
 
 /** fetch 实现的类型别名（`RemoteFetchOptions.fetch` 的默认值） */
 type FetchImplementation = typeof fetch;
+
+/** 单个远端文件默认上限：64 MiB（内容快照 ~数百 KB，留足余量） */
+export const DEFAULT_MAX_REMOTE_BYTES = 64 * 1024 * 1024;
+
+function normalizeMaxBytes(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_MAX_REMOTE_BYTES;
+  if (!Number.isFinite(value) || value <= 0 || !Number.isInteger(value)) {
+    throw new RepoError(
+      "maxBytes 必须是正整数字节数（got: " + String(value) + "）",
+    );
+  }
+  return value;
+}
 
 /**
  * 从远端基址加载内容包
@@ -124,6 +142,7 @@ export async function fetchRemotePackage(
   const base = parseBaseUrl(baseUrl);
   const fetchImpl = options.fetch ?? fetch;
   const timeoutMs = normalizeTimeoutMs(options.timeoutMs);
+  const maxBytes = normalizeMaxBytes(options.maxBytes);
 
   // 1) 必需文件：包元数据 + 内容快照
   const metaUrl = resolveFileUrl(base, REMOTE_PACKAGE_FILE_NAMES.meta);
@@ -131,11 +150,17 @@ export async function fetchRemotePackage(
     base,
     REMOTE_PACKAGE_FILE_NAMES.snapshot,
   );
-  const metaBytes = await requestRequiredFile(metaUrl, fetchImpl, timeoutMs);
+  const metaBytes = await requestRequiredFile(
+    metaUrl,
+    fetchImpl,
+    timeoutMs,
+    maxBytes,
+  );
   const snapshotBytes = await requestRequiredFile(
     snapshotUrl,
     fetchImpl,
     timeoutMs,
+    maxBytes,
   );
   const meta = decodeRemoteMeta(metaBytes, metaUrl);
   const snapshot = decodeRemoteSnapshot(snapshotBytes, snapshotUrl);
@@ -150,6 +175,7 @@ export async function fetchRemotePackage(
     algodataUrl,
     fetchImpl,
     timeoutMs,
+    maxBytes,
   );
   let mergedSnapshot = snapshot;
   let algodata: AlgodataEntry[] | undefined;
@@ -169,6 +195,7 @@ export async function fetchRemotePackage(
     signatureUrl,
     fetchImpl,
     timeoutMs,
+    maxBytes,
   );
   const signature = signatureBytes === null
     ? undefined
@@ -269,8 +296,9 @@ async function requestRequiredFile(
   url: URL,
   fetchImpl: FetchImplementation,
   timeoutMs: number | undefined,
+  maxBytes: number,
 ): Promise<Uint8Array> {
-  const bytes = await requestBytes(url, fetchImpl, timeoutMs, false);
+  const bytes = await requestBytes(url, fetchImpl, timeoutMs, false, maxBytes);
   // requestBytes 对必需文件不会返回 null（404 走非 2xx 错误分支）
   if (bytes === null) {
     throw new RepoError(`远端内容包缺少必需文件: ${url.href}`);
@@ -283,8 +311,9 @@ async function requestOptionalFile(
   url: URL,
   fetchImpl: FetchImplementation,
   timeoutMs: number | undefined,
+  maxBytes: number,
 ): Promise<Uint8Array | null> {
-  return await requestBytes(url, fetchImpl, timeoutMs, true);
+  return await requestBytes(url, fetchImpl, timeoutMs, true, maxBytes);
 }
 
 /**
@@ -297,6 +326,7 @@ async function requestBytes(
   fetchImpl: FetchImplementation,
   timeoutMs: number | undefined,
   optional: boolean,
+  maxBytes: number,
 ): Promise<Uint8Array | null> {
   const signal = timeoutMs === undefined
     ? undefined
@@ -328,14 +358,71 @@ async function requestBytes(
       `拉取远端内容包失败: HTTP ${response.status}: ${url.href}`,
     );
   }
+  // 先看 Content-Length（有的话可以立刻拒绝，避免下载大文件）
+  const declared = response.headers.get("content-length");
+  if (declared !== null) {
+    const declaredBytes = Number(declared);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      await discardResponseBody(response);
+      throw new RepoError(
+        `远端内容包文件超过大小上限: ${url.href}（` +
+          `Content-Length ${declaredBytes} > maxBytes ${maxBytes}）`,
+      );
+    }
+  }
   try {
-    return new Uint8Array(await response.arrayBuffer());
+    return await readResponseBytes(response, url, maxBytes);
   } catch (cause) {
+    if (cause instanceof RepoError) throw cause;
     throw new RepoError(
       `读取远端内容包响应失败: ${url.href}`,
       { cause },
     );
   }
+}
+
+/** 流式读取并累计大小；没有 body 时退回 arrayBuffer 后检查长度。 */
+async function readResponseBytes(
+  response: Response,
+  url: URL,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  const body = response.body;
+  if (body === null) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > maxBytes) {
+      throw new RepoError(
+        `远端内容包文件超过大小上限: ${url.href}（${bytes.byteLength} > maxBytes ${maxBytes}）`,
+      );
+    }
+    return bytes;
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new RepoError(
+          `远端内容包文件超过大小上限: ${url.href}（> maxBytes ${maxBytes}）`,
+        );
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
 }
 
 /** 丢弃不用的响应体（失败不影响主错误） */
@@ -487,7 +574,13 @@ export async function fetchRemoteEnvelope(
   }
   const fetchImpl = options.fetch ?? fetch;
   const timeoutMs = normalizeTimeoutMs(options.timeoutMs);
-  const bytes = await requestBytes(target, fetchImpl, timeoutMs, false);
+  const bytes = await requestBytes(
+    target,
+    fetchImpl,
+    timeoutMs,
+    false,
+    DEFAULT_MAX_REMOTE_BYTES,
+  );
   if (bytes === null) throw new RepoError(`内容包不存在: ${target.href}`);
   const envelope = await decodeContentEnvelopeFile(bytes, {
     maxUncompressedBytes: options.maxUncompressedBytes ??

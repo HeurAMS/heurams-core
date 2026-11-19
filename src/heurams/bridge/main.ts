@@ -6,20 +6,14 @@
  * `<script>` 加载。所有跨语言数据都用 JSON 字符串传递，避免 Dart/JS 数值/对象
  * 序列化差异。
  *
- * 协议版本：1
- * 方法均为同步函数；返回统一 envelope：
+ * 协议版本、方法清单、错误码与 state 字段的唯一源是 ./protocol_schema.ts；
+ * 本文件只消费其中的常量（BRIDGE_PROTOCOL_VERSION / BRIDGE_ERROR）。方法均为
+ * 同步函数；返回统一 envelope：
  *   成功: {"ok":true,"data":...}
  *   失败: {"ok":false,"error":{"code":"...","message":"..."}}
  *
- * 错误码约定（失败 envelope 的 error.code，宿主据此决定是否清档/重试）：
- *   BAD_CONFIG       学习配置非法（宿主回落资产默认值）
- *   BAD_REPO         内容包/组装/谜题定义问题（不可自愈，需换内容包）
- *   BAD_ALGODATA     用户学习状态损坏（可清档恢复）
- *   BAD_SESSION      会话快照与当前内容不匹配或恢复失败（可清档重建）
- *   BAD_INTERACTION  判分/交互载荷无效（可重试）
- *   BAD_RATING       调试评分不是 0–5 整数
- *   NO_SESSION       handle 不存在
- *   CORE_ERROR       未分类的内部错误
+ * 错误码含义与宿主处置建议见 protocol_schema.ts；失败 envelope 的 error.code
+ * 是宿主唯一可信的分支依据（清档重开 / 重试 / 换内容包）。
  *
  * 会话生命周期：createSession → (submit / debugRate / state / snapshot) →
  * resetSession / dispose。Dart 侧负责把 snapshot + algodata 持久化到本地存储，
@@ -36,6 +30,11 @@
  */
 
 import "./polyfills.ts";
+import {
+  BRIDGE_ERROR,
+  BRIDGE_ERROR_CODES,
+  BRIDGE_PROTOCOL_VERSION,
+} from "./protocol_schema.ts";
 import {
   decodeText,
   isJsonObject,
@@ -104,10 +103,7 @@ import {
   resolveMaterialRefValue,
 } from "../repo/materials.ts";
 
-/** 桥协议版本；协议有破坏性变更时 +1 */
-const BRIDGE_PROTOCOL_VERSION = 1;
-
-/** 内核展示版本；与协议版本分开。 */
+/** 内核展示版本；与协议版本分开（协议版本来自 protocol_schema.ts）。 */
 const CORE_VERSION = "0.1.0";
 
 const clock: Clock = {
@@ -154,7 +150,7 @@ function debugEvalInternal(source: string): string {
     value = (0, eval)(source);
   } catch (error) {
     throw new BridgeError(
-      "JS_EVAL_ERROR",
+      BRIDGE_ERROR.JS_EVAL_ERROR,
       error instanceof Error ? error.message : String(error),
       { cause: error },
     );
@@ -199,7 +195,7 @@ function lispiteEvalInternal(source: string): string {
   if (text.startsWith(":")) {
     return fail(
       new BridgeError(
-        "LISP_REPL_COMMAND",
+        BRIDGE_ERROR.LISP_REPL_COMMAND,
         `移动端 REPL 不支持命令: ${text}（可用 :help / :reset / :env）`,
       ),
     );
@@ -214,7 +210,7 @@ function lispiteEvalInternal(source: string): string {
     return ok({ output: formatValue(value) });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new BridgeError("LISP_ERROR", message);
+    throw new BridgeError(BRIDGE_ERROR.LISP_ERROR, message);
   }
 }
 
@@ -241,7 +237,7 @@ function ok(data: unknown): string {
  */
 function classifiedCode(error: unknown): string | null {
   if (error instanceof RepoError || error instanceof PuzzleError) {
-    return "BAD_REPO";
+    return BRIDGE_ERROR.BAD_REPO;
   }
   return null;
 }
@@ -256,7 +252,7 @@ function fail(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return JSON.stringify({
     ok: false,
-    error: { code: classifiedCode(error) ?? "CORE_ERROR", message },
+    error: { code: classifiedCode(error) ?? BRIDGE_ERROR.CORE_ERROR, message },
   });
 }
 
@@ -307,13 +303,15 @@ function parseConfig(configJson: string | null | undefined): LearningConfig {
   try {
     value = JSON.parse(configJson);
   } catch (cause) {
-    throw new BridgeError("BAD_CONFIG", "config 不是合法 JSON", { cause });
+    throw new BridgeError(BRIDGE_ERROR.BAD_CONFIG, "config 不是合法 JSON", {
+      cause,
+    });
   }
   try {
     return parseLearningConfig(value);
   } catch (cause) {
     throw new BridgeError(
-      "BAD_CONFIG",
+      BRIDGE_ERROR.BAD_CONFIG,
       cause instanceof Error ? cause.message : String(cause),
       { cause },
     );
@@ -322,7 +320,7 @@ function parseConfig(configJson: string | null | undefined): LearningConfig {
 
 function decodeSnapshot(repoJson: string): RepoSnapshot {
   if (typeof repoJson !== "string" || repoJson.length === 0) {
-    throw new BridgeError("BAD_REPO", "缺少 repo snapshot JSON");
+    throw new BridgeError(BRIDGE_ERROR.BAD_REPO, "缺少 repo snapshot JSON");
   }
   try {
     // 移动端内容包来自随包资产，指纹在打包时已校验；启动时不再为每次
@@ -330,7 +328,7 @@ function decodeSnapshot(repoJson: string): RepoSnapshot {
     return decodeRepoSnapshotText(repoJson, { verifyContentHash: false });
   } catch (cause) {
     throw new BridgeError(
-      "BAD_REPO",
+      BRIDGE_ERROR.BAD_REPO,
       cause instanceof Error ? cause.message : String(cause),
       { cause },
     );
@@ -340,7 +338,7 @@ function decodeSnapshot(repoJson: string): RepoSnapshot {
 /** 统一的 BAD_REPO 包装（保留原始错误信息与 cause） */
 function badRepoError(cause: unknown): BridgeError {
   return new BridgeError(
-    "BAD_REPO",
+    BRIDGE_ERROR.BAD_REPO,
     cause instanceof Error ? cause.message : String(cause),
     { cause },
   );
@@ -386,7 +384,7 @@ function validateRepoMaterialRefs(repo: RepoSnapshot): number {
       specs = parseMaterialRefValue(raw);
     } catch (cause) {
       throw new BridgeError(
-        "BAD_REPO",
+        BRIDGE_ERROR.BAD_REPO,
         "payload." + unit.ident + ".ref 非法: " + errorText(cause),
         { cause },
       );
@@ -394,7 +392,7 @@ function validateRepoMaterialRefs(repo: RepoSnapshot): number {
     const resolved = resolveMaterialRefs(specs, materials);
     if (resolved.warnings.length > 0) {
       throw new BridgeError(
-        "BAD_REPO",
+        BRIDGE_ERROR.BAD_REPO,
         "payload." + unit.ident + ".ref 无法解析: " + resolved.warnings[0],
       );
     }
@@ -425,7 +423,7 @@ function optionalManifestString(
  */
 function inspectRepoInternal(repoJson: string): string {
   if (typeof repoJson !== "string" || repoJson.length === 0) {
-    throw new BridgeError("BAD_REPO", "缺少 repo snapshot JSON");
+    throw new BridgeError(BRIDGE_ERROR.BAD_REPO, "缺少 repo snapshot JSON");
   }
   let repo: RepoSnapshot;
   try {
@@ -436,7 +434,10 @@ function inspectRepoInternal(repoJson: string): string {
   const manifest = repo.manifest;
   const packageName = manifest["package"];
   if (typeof packageName !== "string" || packageName.length === 0) {
-    throw new BridgeError("BAD_REPO", "manifest.package 必须是非空字符串");
+    throw new BridgeError(
+      BRIDGE_ERROR.BAD_REPO,
+      "manifest.package 必须是非空字符串",
+    );
   }
   // 材料结构由 assertRepoSnapshot 校验；这里再严格校验所有 payload 的 ref
   // （材料存在、区间不越界），安装坏包时直接 BAD_REPO。
@@ -465,12 +466,12 @@ function materialIndexInternal(repoJson: string): string {
 /** 读取单条材料全文（不存在/名字非法 → BAD_REPO） */
 function materialTextInternal(repoJson: string, name: unknown): string {
   if (typeof name !== "string" || name.length === 0) {
-    throw new BridgeError("BAD_REPO", "缺少材料名");
+    throw new BridgeError(BRIDGE_ERROR.BAD_REPO, "缺少材料名");
   }
   const repo = decodeSnapshot(repoJson);
   const materials = materialsOf(repo);
   if (!Object.hasOwn(materials, name)) {
-    throw new BridgeError("BAD_REPO", "材料不存在: " + name);
+    throw new BridgeError(BRIDGE_ERROR.BAD_REPO, "材料不存在: " + name);
   }
   const file = materials[name];
   const data: JsonObject = { name, mime: file.mime, text: file.text };
@@ -494,7 +495,7 @@ function decodeAlgodata(
     return value as AlgodataEntry[];
   } catch (cause) {
     throw new BridgeError(
-      "BAD_ALGODATA",
+      BRIDGE_ERROR.BAD_ALGODATA,
       cause instanceof Error ? cause.message : String(cause),
       { cause },
     );
@@ -625,7 +626,7 @@ function restoreSession(
     stored = value;
   } catch (cause) {
     throw new BridgeError(
-      "BAD_SESSION",
+      BRIDGE_ERROR.BAD_SESSION,
       cause instanceof Error ? cause.message : String(cause),
       { cause },
     );
@@ -633,16 +634,16 @@ function restoreSession(
   // 谜题来源损坏属于内容问题（BAD_REPO）；其余恢复失败一律 BAD_SESSION，
   // 宿主据此"清档重建"即可自愈，而不是卡在不可恢复的错误卡片上。
   const puzzles = contextAs(
-    "BAD_REPO",
+    BRIDGE_ERROR.BAD_REPO,
     () => PuzzleLibrary.fromSources(repo.puzzles),
   );
 
-  const atoms = contextAs("BAD_SESSION", () => {
+  const atoms = contextAs(BRIDGE_ERROR.BAD_SESSION, () => {
     assertRepoIdentity(stored.machine, repo);
     return materializeAtoms(repo, assemblyOptions(config), stored.atomIdents);
   });
   const machine = contextAs(
-    "BAD_SESSION",
+    BRIDGE_ERROR.BAD_SESSION,
     () =>
       LearningMachine.fromSnapshot(
         stored.machine,
@@ -834,7 +835,10 @@ function handleFor(): string {
 function requireSession(handle: string): RunningSession {
   const running = sessions.get(handle);
   if (running === undefined) {
-    throw new BridgeError("NO_SESSION", `未知会话 handle: ${handle}`);
+    throw new BridgeError(
+      BRIDGE_ERROR.NO_SESSION,
+      `未知会话 handle: ${handle}`,
+    );
   }
   return running;
 }
@@ -852,16 +856,19 @@ function createSessionInternal(
   if (algodata !== null) {
     repo.algodata = algodata;
     contextAs(
-      "BAD_REPO",
+      BRIDGE_ERROR.BAD_REPO,
       () => assertRepoSnapshot(repo, { verifyContentHash: false }),
     );
   }
 
-  const prepared = contextAs("BAD_REPO", () => prepareSummary(repo, config));
+  const prepared = contextAs(
+    BRIDGE_ERROR.BAD_REPO,
+    () => prepareSummary(repo, config),
+  );
   const session = sessionJson === null || sessionJson === undefined ||
       sessionJson === ""
     ? contextAs(
-      "BAD_REPO",
+      BRIDGE_ERROR.BAD_REPO,
       () => startSession(repo, config, prepared, seed ?? undefined),
     )
     : restoreSession(repo, config, sessionJson);
@@ -906,7 +913,7 @@ function validateRating(value: unknown): Rating {
     typeof value !== "number" || !Number.isInteger(value) || value < 0 ||
     value > 5
   ) {
-    throw new BridgeError("BAD_RATING", "rating 必须是 0–5 的整数");
+    throw new BridgeError(BRIDGE_ERROR.BAD_RATING, "rating 必须是 0–5 的整数");
   }
   return value as Rating;
 }
@@ -917,14 +924,18 @@ function submitInternal(handle: string, interactionJson: string): string {
   try {
     interaction = jsonCodec.decode(encoder.encode(interactionJson));
   } catch (cause) {
-    throw new BridgeError("BAD_INTERACTION", "interaction 不是合法 JSON", {
-      cause,
-    });
+    throw new BridgeError(
+      BRIDGE_ERROR.BAD_INTERACTION,
+      "interaction 不是合法 JSON",
+      {
+        cause,
+      },
+    );
   }
   // 判分/交互失败（提交了错误 mode、当前无题可判等）→ BAD_INTERACTION：
   // 宿主按"这次提交内核无法识别"提示并允许重试。
   const outcome = contextAs(
-    "BAD_INTERACTION",
+    BRIDGE_ERROR.BAD_INTERACTION,
     () => running.session.machine.reportInteraction(interaction as never),
   );
   // 重新从 repo.algodata（含本次写穿）做一次轻量摘要，保证 PLAN 数字不过期。
@@ -943,7 +954,10 @@ function debugRateInternal(handle: string, ratingValue: unknown): string {
   const running = requireSession(handle);
   const rating = validateRating(ratingValue);
   // 越过当前题直接上报评分：同一台机器上的交互错误同样归 BAD_INTERACTION。
-  contextAs("BAD_INTERACTION", () => running.session.machine.report(rating));
+  contextAs(
+    BRIDGE_ERROR.BAD_INTERACTION,
+    () => running.session.machine.report(rating),
+  );
   running.plan = prepareSummary(running.repo, running.config).plan;
   return ok({
     rating,
@@ -957,7 +971,7 @@ function debugRateInternal(handle: string, ratingValue: unknown): string {
 function snapshotInternal(handle: string): string {
   // 快照序列化失败（机器快照不合法等）→ BAD_SESSION：同一份会话存档不可信，
   // 宿主应清档重开而不是保留半坏状态。
-  return wrapAs("BAD_SESSION", () => {
+  return wrapAs(BRIDGE_ERROR.BAD_SESSION, () => {
     const running = requireSession(handle);
     const stored = createStoredSession(
       running.session.machine.snapshot(),
@@ -1011,6 +1025,8 @@ const bridge = {
   protocolVersion: BRIDGE_PROTOCOL_VERSION,
   version: CORE_VERSION,
   core: "heurams-core",
+  /** 桥支持的稳定错误码（诊断用；宿主契约仍是 envelope error.code）。 */
+  errorCodes: Object.freeze(BRIDGE_ERROR_CODES.map((entry) => entry.code)),
   ...(debugApiEnabled
     ? {
       lispiteEval(source: string): string {
@@ -1033,7 +1049,7 @@ const bridge = {
     algodataJson?: string | null,
   ): string {
     return wrapAs(
-      "BAD_REPO",
+      BRIDGE_ERROR.BAD_REPO,
       () => getPlan(repoJson, configJson, algodataJson),
     );
   },
@@ -1044,18 +1060,21 @@ const bridge = {
     limit?: number | null,
   ): string {
     return wrapAs(
-      "BAD_REPO",
+      BRIDGE_ERROR.BAD_REPO,
       () => getOverview(repoJson, configJson, algodataJson, limit),
     );
   },
   inspectRepo(repoJson: string): string {
-    return wrapAs("BAD_REPO", () => inspectRepoInternal(repoJson));
+    return wrapAs(BRIDGE_ERROR.BAD_REPO, () => inspectRepoInternal(repoJson));
   },
   materialIndex(repoJson: string): string {
-    return wrapAs("BAD_REPO", () => materialIndexInternal(repoJson));
+    return wrapAs(BRIDGE_ERROR.BAD_REPO, () => materialIndexInternal(repoJson));
   },
   materialText(repoJson: string, name: string): string {
-    return wrapAs("BAD_REPO", () => materialTextInternal(repoJson, name));
+    return wrapAs(
+      BRIDGE_ERROR.BAD_REPO,
+      () => materialTextInternal(repoJson, name),
+    );
   },
   createSession(
     repoJson: string,
@@ -1065,7 +1084,7 @@ const bridge = {
     seed?: string | null,
   ): string {
     return wrapAs(
-      "BAD_REPO",
+      BRIDGE_ERROR.BAD_REPO,
       () =>
         createSessionInternal(
           repoJson,
@@ -1089,7 +1108,7 @@ const bridge = {
     return wrap(() => snapshotInternal(handle));
   },
   resetSession(handle: string): string {
-    return wrapAs("BAD_REPO", () => resetInternal(handle));
+    return wrapAs(BRIDGE_ERROR.BAD_REPO, () => resetInternal(handle));
   },
   dispose(handle: string): string {
     return wrap(() => {
@@ -1098,7 +1117,7 @@ const bridge = {
     });
   },
   encodeRepo(snapshotJson: string): string {
-    return wrapAs("BAD_REPO", () => {
+    return wrapAs(BRIDGE_ERROR.BAD_REPO, () => {
       const snapshot = decodeSnapshot(snapshotJson);
       return ok({ snapshot: decoder.decode(encodeRepoSnapshot(snapshot)) });
     });

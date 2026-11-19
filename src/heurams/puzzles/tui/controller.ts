@@ -11,6 +11,8 @@
  *   所以只提供单向 Tab + 上下键）；
  * - 文本输入：字符插入、`Backspace` 删除（中文按码点）；
  * - `choices`：`←` / `→` 移动并选择，数字 `1-9` 直接选，多选用空格切换；
+ * - `cloze` 多空 bank：数字 `1-9` 选词填入第一个空位（同值按剩余次数占用），
+ *   `Backspace` 撤回最后面已填的空位；单空/无 bank 时仍是文本输入；
  * - `self-rate`：数字 `0-5` 立即提交自评；
  * - `Enter`：提交 auto 题（空输入也提交，由 core 判错）；
  * - `h`：切换所有 reveal 的展开；`r`：重置当前题；`q`：中止；
@@ -23,6 +25,13 @@
 
 import type { KeyEvent } from "../../lispite/line_editor.ts";
 import type { Rating } from "../../models/particles/types.ts";
+import {
+  assignBankWord,
+  bankWordChoices,
+  clearLastFilledBlank,
+  type ClozeBankLayout,
+  isBankComplete,
+} from "../bank.ts";
 import { gradePuzzle } from "../grade.ts";
 import type {
   PuzzleInstance,
@@ -31,6 +40,7 @@ import type {
 } from "../ir.ts";
 import {
   type ChoicesComponent,
+  type ClozeBankComponent,
   collectViewComponents,
   type PuzzleRenderState,
   renderPuzzleFrame,
@@ -271,11 +281,15 @@ class PuzzleTuiController {
     return this.#handleDigit(digit, component);
   }
 
-  /** 数字键：自评 / 选择 / 兜底自评提交 */
+  /** 数字键：自评 / 选择 / 词库选词 / 兜底自评提交 */
   #handleDigit(
     digit: number,
     component: ViewComponent | undefined,
   ): PuzzleTuiResult | undefined {
+    if (component !== undefined && component.kind === "cloze-bank") {
+      this.#selectBankWord(component, digit);
+      return undefined;
+    }
     if (component !== undefined && component.kind === "self-rate") {
       this.#ratings.set(this.#focusIndex, digit as Rating);
       if (this.#instance.grading.mode === "self") this.#submit();
@@ -388,6 +402,11 @@ class PuzzleTuiController {
         case "blank":
           values[component.slot] = this.#values.get(component.slot) ?? "";
           break;
+        case "cloze-bank":
+          for (const slot of component.layout.blankSlots) {
+            values[slot] = this.#values.get(slot) ?? "";
+          }
+          break;
         case "choices": {
           const selected = this.#selectedOptionIds(component);
           values[component.slot] = component.multiple
@@ -401,6 +420,53 @@ class PuzzleTuiController {
       }
     }
     return { mode: "auto", values };
+  }
+
+  /** 数字选词：填入第一个空位（占用按值的使用次数判定） */
+  #selectBankWord(component: ClozeBankComponent, digit: number): void {
+    if (digit < 1) return;
+    const choice = bankWordChoices(component.layout.bank)[digit - 1];
+    if (choice === undefined) return;
+    const answers = this.#bankAnswers(component.layout);
+    const next = assignBankWord(component.layout, answers, choice.word);
+    if (next === null) {
+      this.#warning = isBankComplete(component.layout.blankSlots, answers)
+        ? "所有空位已填满：Backspace 撤回最后空位后再换词"
+        : "「" + choice.word + "」在词库里已用完";
+      return;
+    }
+    this.#setBankAnswers(component.layout, next);
+  }
+
+  /** 撤回最后面已填的空位（终端没有点空位清空的指针操作） */
+  #clearLastBankBlank(component: ClozeBankComponent): void {
+    const answers = this.#bankAnswers(component.layout);
+    const next = clearLastFilledBlank(component.layout.blankSlots, answers);
+    this.#setBankAnswers(component.layout, next);
+  }
+
+  /** 当前空位作答（只取 blankSlots 里的值） */
+  #bankAnswers(layout: ClozeBankLayout): Record<string, string> {
+    const answers: Record<string, string> = {};
+    for (const slot of layout.blankSlots) {
+      const value = this.#values.get(slot);
+      if (value !== undefined && value !== "") answers[slot] = value;
+    }
+    return answers;
+  }
+
+  #setBankAnswers(
+    layout: ClozeBankLayout,
+    answers: Readonly<Record<string, string>>,
+  ): void {
+    for (const slot of layout.blankSlots) {
+      const value = answers[slot];
+      if (value === undefined || value === "") {
+        this.#values.delete(slot);
+      } else {
+        this.#values.set(slot, value);
+      }
+    }
   }
 
   /** 当前自评选择（优先聚焦组件的选择，否则取任意已选自评） */
@@ -431,17 +497,29 @@ class PuzzleTuiController {
     }
     for (const component of this.#components) {
       if (component.kind === "self-rate") continue;
-      const value = interaction.values[component.slot];
       switch (component.kind) {
+        case "cloze-bank":
+          for (const slot of component.layout.blankSlots) {
+            const value = interaction.values[slot];
+            if (typeof value === "string") {
+              this.#values.set(slot, value);
+            } else if (Array.isArray(value)) {
+              this.#values.set(slot, value.join(", "));
+            }
+          }
+          break;
         case "input":
-        case "blank":
+        case "blank": {
+          const value = interaction.values[component.slot];
           if (typeof value === "string") {
             this.#values.set(component.slot, value);
           } else if (Array.isArray(value)) {
             this.#values.set(component.slot, value.join(", "));
           }
           break;
+        }
         case "choices": {
+          const value = interaction.values[component.slot];
           const state = this.#choiceState(component);
           state.selected.clear();
           const ids = Array.isArray(value)
@@ -544,12 +622,12 @@ class PuzzleTuiController {
 
   #deleteBefore(): void {
     const component = this.#focusedComponent();
-    if (
-      component === undefined ||
-      (component.kind !== "input" && component.kind !== "blank")
-    ) {
+    if (component === undefined) return;
+    if (component.kind === "cloze-bank") {
+      this.#clearLastBankBlank(component);
       return;
     }
+    if (component.kind !== "input" && component.kind !== "blank") return;
     const chars = Array.from(this.#values.get(component.slot) ?? "");
     if (chars.length === 0) return;
     chars.pop();

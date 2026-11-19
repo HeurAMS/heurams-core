@@ -610,6 +610,86 @@ h3.hw-heading {
 }
 
 /* ==========================================================================
+   IR 渲染：多空 cloze 词库点选（点词填空 / 点空位清空）
+   ========================================================================== */
+
+.hw-bank-tokens {
+  display: block;
+  line-height: 2.3;
+}
+
+.hw-bank-blank {
+  display: inline-block;
+  min-width: 5ch;
+  margin: 0 3px;
+  padding: 2px 8px;
+  border: 1px solid var(--surface-border);
+  border-bottom: 2px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  color: inherit;
+  font: inherit;
+  line-height: 1.5;
+  text-align: center;
+  cursor: pointer;
+}
+
+.hw-bank-blank-empty {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.hw-bank-blank:disabled {
+  cursor: default;
+}
+
+.hw-bank-blank.hw-correct {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+}
+
+.hw-bank-blank.hw-wrong {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+
+.hw-bank-words {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.hw-bank-label {
+  color: var(--text-muted);
+  font-size: 0.92rem;
+}
+
+.hw-bank-word {
+  padding: 6px 13px;
+  border: 1px solid var(--surface-border);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: inherit;
+  font: inherit;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color var(--transition), color var(--transition);
+}
+
+.hw-bank-word:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.hw-bank-word-used,
+.hw-bank-word:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ==========================================================================
    IR 渲染：文本输入
    ========================================================================== */
 

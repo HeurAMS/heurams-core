@@ -16,6 +16,7 @@ import type { SchedulableAtom } from "../models/particles/mod.ts";
 import {
   assertPuzzleInstance,
   PUZZLE_IR_VERSION,
+  PUZZLE_MATERIALIZER_VERSION,
   puzzleCapabilities,
   type PuzzleDraft,
   PuzzleError,
@@ -68,6 +69,7 @@ export function materializePuzzle(
 
   const instance: PuzzleInstance = {
     irVersion: PUZZLE_IR_VERSION,
+    materializerVersion: PUZZLE_MATERIALIZER_VERSION,
     id: options.id,
     kind: result.kind,
     seed: options.seed,

@@ -5,6 +5,7 @@
 > 基线：git `4ae4d87`（2026-11-14 21:28，工作区 clean）
 > 验证：`cd src/heurams && deno test --allow-read --allow-write machine/ puzzles/` → **145 passed / 0 failed**（本次实跑）
 > 说明：本报告只读源码；所有结论附 `file:line`，无法从代码确认的明确写“未验证”。
+> **2026-11-20 增量**：§8.2（cloze 词库跨端未收口）与 §8.3（单空题泄题）已收口，见文末 §12；正文保留交接时（`4ae4d87`）的历史结论。
 
 ---
 
@@ -475,3 +476,45 @@ atom.puzzlesConfig[alia]  (legacy object w/ __origin__ 或 string 引用)
 6. 读取 KiriMemo 侧 `core_models.dart/core_study_page.dart/core_state_store.dart/core_controller.dart/puzzle_renderer.dart`，确认 stage/bank 契约的跨端实现现状（只读，未修改）。
 
 > 未验证项：真实 cngk typedef 是否每个原子都有 `Recognition` 定义；bank 中出现重复答案词的真实频率；Lispite 是否存在可写 Proxy 的字典原语；repo 层是否对 legacy 字段做 lint。
+
+---
+
+## 12. 2026-11-20 增量收口（cloze 语义 + materializerVersion + conformance）
+
+> 本节覆盖 §8.2 / §8.3 的问题，正文历史结论不再代表当前实现。
+
+### 12.1 产品语义（已实现）
+
+- **单空 cloze 不生成 bank**：bank 只在空位 >= 2 时生成；单空题由前端回退
+  文本输入，避免“唯一候选 = 答案”。（`puzzles/ir.ts` 的
+  `CLOZE_BANK_MIN_BLANKS = 2`、`puzzles/legacy.ts`）
+- **多空 bank = 答案词多重集合**：每个空位恰好一个词、重复答案保留多份、
+  不含干扰词；IR 校验拒绝单空 bank 与 bank 数量 != 空位数。
+- **占用按值的使用次数判定**：`puzzles/bank.ts` 是 TUI/Web 共享实现
+  （`clozeBankLayout` / `bankWordRemaining` / `assignBankWord`）；禁止按 bank
+  下标记占用或去重 bank（历史卡死根因）。
+- TUI/Web 参考前端都实现了 bank 点选 + 单空文本输入两条路径。
+
+### 12.2 题面物化版本
+
+- `PuzzleInstance.materializerVersion`（当前 `2`）：与 `irVersion` 分离的
+  **语义版本**；`assertPuzzleInstance()` 拒绝缺失/过旧版本。
+- `LearningMachine.fromSnapshot()` 对旧冻结题面按 `(seed, 题 id)` 确定性重建；
+  bridge `state.instance` / snapshot `machine.position.puzzle` 原样暴露字段。
+- KiriMemo 不再需要 `kCorePuzzleBankVersion`：读 `state.instance.materializerVersion`
+  即可（旧存档由 core 在恢复阶段重建题面）。
+
+### 12.3 跨前端 conformance
+
+- `conformance/`：真实物化管线生成的 IR fixture（单空 / 多空 / 重复答案
+  / 带 materials 的 repo）+ `generate.ts` + TUI/Web 同批断言；fixture 可被
+  KiriMemo 直接复用；新增语义变化时先 bump `materializerVersion` 再重生成。
+
+### 12.4 与正文的差异
+
+- 正文 §8.2 说“TUI/Web 都没实现 bank” → 已实现（含单空回退与重复答案）。
+- 正文 §8.3 说“单空题唯一候选” → 已消除（单空无 bank）。
+- 正文“core 没有题面物化版本号” → 已有 `materializerVersion = 2`。
+- 正文 §9 第 1 条“先收口 cloze 词库跨端契约” → 已完成；剩余 TODO 是
+  Lisp DSL 生成 bank 与 recognition/mcq 的 conformance 扩展。
+

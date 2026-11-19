@@ -16,6 +16,7 @@ import { assertEquals, assertThrows } from "@std/assert";
 import type { JsonObject } from "../core/mod.ts";
 import {
   PUZZLE_IR_VERSION,
+  PUZZLE_MATERIALIZER_VERSION,
   puzzleCapabilities,
   type PuzzleGrading,
   type PuzzleInstance,
@@ -33,6 +34,7 @@ import {
   formatAnswerValue,
   formatChoiceAnswer,
   formatSlotAnswer,
+  hasClozeBank,
   hasSubmitButton,
   parseInteractionResponse,
   parseWebPuzzleState,
@@ -51,6 +53,7 @@ function makeInstance(
 ): PuzzleInstance {
   return {
     irVersion: PUZZLE_IR_VERSION,
+    materializerVersion: PUZZLE_MATERIALIZER_VERSION,
     id: "test:0:0",
     kind: "test",
     seed: "seed-0",
@@ -333,6 +336,79 @@ Deno.test("buildInteraction(self): 无自评控件时倒底 rating 0，不阻塞
   assertEquals(buildInteraction(instance, {}), {
     ok: true,
     interaction: { mode: "self", rating: 0 },
+  });
+});
+
+Deno.test("collectWidgets: 多空 bank 空位标记 hasBank，单空/无 bank 为文本输入", () => {
+  const bankView: ViewNode = {
+    type: "cloze",
+    label: "选词填空",
+    tokens: [
+      { type: "text", text: "Yo " },
+      { type: "blank", id: "v1" },
+      { type: "text", text: " y tú " },
+      { type: "blank", id: "v2" },
+    ],
+    bank: ["hablo", "hablo"],
+  };
+  const blanks = collectWidgets(bankView).filter((widget) =>
+    widget.kind === "blank"
+  );
+  assertEquals(blanks.map((worker) => worker.slot), ["v1", "v2"]);
+  assertEquals(blanks.every((worker) => worker.hasBank), true);
+  assertEquals(hasClozeBank(bankView), true);
+
+  // 单空题即使（旧 IR）带 bank 也不点选：唯一候选=泄题
+  const singleView: ViewNode = {
+    type: "cloze",
+    tokens: [{ type: "blank", id: "b1" }],
+    bank: ["答案"],
+  };
+  const single = collectWidgets(singleView).filter((widget) =>
+    widget.kind === "blank"
+  );
+  assertEquals(single.length, 1);
+  assertEquals(single[0]?.kind === "blank" ? single[0].hasBank : true, false);
+  assertEquals(hasClozeBank(singleView), false);
+
+  // 没有 bank 的 cloze 也回退文本输入
+  const plainView: ViewNode = {
+    type: "cloze",
+    tokens: [{ type: "blank", id: "b1" }, { type: "blank", id: "b2" }],
+  };
+  assertEquals(hasClozeBank(plainView), false);
+});
+
+Deno.test("buildInteraction(auto): 词库点选的作答按 slot 转录（重复答案）", () => {
+  const view: ViewNode = {
+    type: "cloze",
+    tokens: [
+      { type: "blank", id: "b1" },
+      { type: "text", text: " / " },
+      { type: "blank", id: "b2" },
+    ],
+    bank: ["hablo", "hablo"],
+  };
+  const instance = makeInstance(
+    view,
+    autoGrading({ b1: "hablo", b2: "hablo" }),
+  );
+  // Web 渲染器把点选结果并进 draft.text（与文本输入同一通道）
+  const result = buildInteraction(instance, { text: { b1: "hablo" } });
+  assertEquals(result.ok, true);
+  if (!result.ok) return;
+  assertEquals(result.interaction, {
+    mode: "auto",
+    values: { b1: "hablo", b2: "" },
+  });
+  const full = buildInteraction(instance, {
+    text: { b1: "hablo", b2: "hablo" },
+  });
+  assertEquals(full.ok, true);
+  if (!full.ok) return;
+  assertEquals(full.interaction, {
+    mode: "auto",
+    values: { b1: "hablo", b2: "hablo" },
   });
 });
 
@@ -691,6 +767,22 @@ Deno.test("parseWebPuzzleState: finished 页无 instance；各种坏数据抛错
       progress: { atom: null, phase: "x", puzzleIndex: 0, puzzleCount: 1 },
     })
   );
+
+  // 旧 / 缺 materializerVersion 的冻结题面必须重建，不能继续渲染
+  const noMaterializer = { ...instance } as Record<string, unknown>;
+  delete noMaterializer["materializerVersion"];
+  for (
+    const stale of [noMaterializer, { ...instance, materializerVersion: 1 }]
+  ) {
+    assertThrows(() =>
+      parseWebPuzzleState({
+        instance: stale,
+        title: "坏",
+        finished: false,
+        progress: { atom: null, phase: "x", puzzleIndex: 0, puzzleCount: 1 },
+      })
+    );
+  }
 });
 
 Deno.test("parseInteractionResponse: 合法响应 + 非法 outcome 校验", () => {

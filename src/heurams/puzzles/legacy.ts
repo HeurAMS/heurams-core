@@ -20,6 +20,7 @@ import {
   type ActionsViewNode,
   type AutoPuzzleGrading,
   type ChoiceOption,
+  CLOZE_BANK_MIN_BLANKS,
   type ClozeToken,
   DEFAULT_SELF_RATE_OPTIONS,
   type PuzzleDraft,
@@ -198,12 +199,22 @@ function materializeCloze(
     expected[id] = word;
   }
 
-  // 与经典 cloze 对齐：选项只包含各空位的答案词，顺序打乱；不造干扰项。
-  const bank = shuffleInPlace([...Object.values(expected)], random);
+  // 词库语义（materializerVersion >= 2，见 puzzles/ir.ts 与 puzzles/bank.ts）：
+  // - 单空题**不生成 bank**：唯一候选就是答案，点即答对；前端回退文本输入；
+  // - 多空题 bank = 各空答案词的多重集合（重复答案保留多份），词序确定性打乱；
+  // - 不造干扰词。前端占用按"值的使用次数"判定，而不是 bank 下标。
+  const bank = blankCount >= CLOZE_BANK_MIN_BLANKS
+    ? shuffleInPlace([...Object.values(expected)], random)
+    : undefined;
 
   const children: ViewNode[] = [
     // 不加“选词填空/原文”这类标题：题目形态与原文本身已经说清楚了。
-    { type: "cloze", tokens, bank, size: "md" },
+    {
+      type: "cloze",
+      tokens,
+      ...(bank === undefined ? {} : { bank }),
+      size: "md",
+    },
   ];
   if (hint.trim().length > 0) children.push(hintReveal(hint));
   // 兜底 UX：当所有词都被挖空时，题干没有任何上下文，用户无法作答。

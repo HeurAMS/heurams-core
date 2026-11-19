@@ -15,6 +15,12 @@
  */
 
 import { charWidth, stringWidth } from "../../lispite/line_editor.ts";
+import {
+  bankWordChoices,
+  bankWordRemaining,
+  type ClozeBankLayout,
+  clozeBankLayout,
+} from "../bank.ts";
 import type {
   AnnotationViewNode,
   ButtonViewNode,
@@ -64,6 +70,19 @@ export interface ClozeBlankComponent {
   readonly width?: number;
 }
 
+/**
+ * 选词填空（多空 cloze 的 bank）
+ *
+ * 一个焦点组件代表整个词库：数字键选词 → 自动填入第一个空位；
+ * Backspace 撤回最后面已填的空位。单空/无 bank 的 cloze 不会产生本组件，
+ * 仍然逐空位给出文本输入（`kind: "blank"`）。
+ */
+export interface ClozeBankComponent {
+  readonly kind: "cloze-bank";
+  readonly layout: ClozeBankLayout;
+  readonly label?: string;
+}
+
 /** 选择题（单选/多选） */
 export interface ChoicesComponent {
   readonly kind: "choices";
@@ -84,6 +103,7 @@ export interface SelfRateComponent {
 export type ViewComponent =
   | TextInputComponent
   | ClozeBlankComponent
+  | ClozeBankComponent
   | ChoicesComponent
   | SelfRateComponent;
 
@@ -137,7 +157,13 @@ function collectComponents(
         maxLength: node.maxLength,
       });
       return;
-    case "cloze":
+    case "cloze": {
+      // 多空 bank 走"选词"焦点组件；单空/无 bank 回退逐空位文本输入。
+      const layout = clozeBankLayout(node);
+      if (layout !== null) {
+        out.push({ kind: "cloze-bank", layout, label: node.label });
+        return;
+      }
       for (const token of node.tokens) {
         if (token.type !== "blank") continue;
         out.push({
@@ -148,6 +174,7 @@ function collectComponents(
         });
       }
       return;
+    }
     case "choices":
       out.push({
         kind: "choices",
@@ -513,6 +540,11 @@ function renderProgress(node: ProgressViewNode, context: RenderContext): void {
 
 function renderCloze(node: ClozeViewNode, context: RenderContext): void {
   if (node.label !== undefined) pushText(context, node.label, "label");
+  const bankLayout = clozeBankLayout(node);
+  if (bankLayout !== null) {
+    renderBankCloze(node, bankLayout, context);
+    return;
+  }
   const segments: Segment[] = [];
   for (const token of node.tokens) {
     if (token.type === "text") {
@@ -535,6 +567,64 @@ function renderCloze(node: ClozeViewNode, context: RenderContext): void {
     segments.push({ text: focused ? "】" : "〕", style });
   }
   pushLine(context, segments);
+}
+
+/**
+ * 选词填空：空位行 + 词库行（一个焦点组件，遍历序与 collectViewComponents 一致）
+ *
+ * 可用性按**值的使用次数**判定（同值 `×N` 表示有 N 份），重复答案不会被
+ * 误判为"已用完"；单空/无 bank 的节点不会走到这里。
+ */
+function renderBankCloze(
+  node: ClozeViewNode,
+  layout: ClozeBankLayout,
+  context: RenderContext,
+): void {
+  const focused = context.focus.index === context.state.focusIndex;
+  context.focus.index += 1;
+
+  const segments: Segment[] = [];
+  for (const token of node.tokens) {
+    if (token.type === "text") {
+      segments.push({ text: token.text, style: "plain" });
+      continue;
+    }
+    const value = context.state.values.get(token.id) ?? "";
+    const placeholder = "_".repeat(Math.max(2, token.width ?? 4));
+    const content = value !== "" ? value : placeholder;
+    const style: SegmentStyle = value !== "" ? "value" : "muted";
+    segments.push({ text: "〔", style });
+    segments.push({ text: content, style });
+    segments.push({ text: "〕", style });
+  }
+  pushLine(context, segments);
+
+  const choices = bankWordChoices(layout.bank);
+  // 只统计本空位的作答：values 是整题共享的 slot→文本表，别把其它控件的
+  // 输入误算成词库词的使用次数。
+  const answers: Record<string, string> = {};
+  for (const slot of layout.blankSlots) {
+    const value = context.state.values.get(slot);
+    if (value !== undefined && value !== "") answers[slot] = value;
+  }
+  const chips: Segment[] = [{
+    text: focused ? "❯ 词库 " : "  词库 ",
+    style: focused ? "focus" : "label",
+  }];
+  for (const [index, choice] of choices.entries()) {
+    if (index > 0) chips.push({ text: "  ", style: "plain" });
+    const remaining = bankWordRemaining(layout.bank, answers, choice.word);
+    const usedUp = remaining === 0;
+    const label = choice.total > 1
+      ? choice.word + "×" + String(choice.total)
+      : choice.word;
+    chips.push({
+      text: String(index + 1) + ". " + label,
+      style: usedUp ? "muted" : remaining < choice.total ? "value" : "plain",
+    });
+    if (usedUp) chips.push({ text: "（已用完）", style: "muted" });
+  }
+  pushLine(context, chips);
 }
 
 function renderChoices(node: ChoicesViewNode, context: RenderContext): void {
@@ -698,6 +788,10 @@ function unknownField(value: unknown, key: string): unknown {
 const INPUT_HELP =
   "Tab/↑↓ 切换焦点 · Enter 提交 · h 提示/答案 · r 重置 · q 中止";
 
+/** 词库点选聚焦时的帮助（数字选词 / Backspace 撤回） */
+const BANK_INPUT_HELP =
+  "1–9 选词（填入第一个空位） · Backspace 撤回最后空位 · Enter 提交 · h 提示 · r 重置 · q 中止";
+
 function renderStatus(context: RenderContext): void {
   const { state } = context;
   if (state.phase === "input") {
@@ -705,7 +799,15 @@ function renderStatus(context: RenderContext): void {
     if (state.warning !== undefined) {
       pushText(context, `⚠ ${state.warning}`, "warning");
     }
-    pushText(context, INPUT_HELP, "muted");
+    const focused = collectViewComponents(context.instance.view, {
+      phase: state.phase,
+      revealOverride: state.revealOverride,
+    })[state.focusIndex];
+    pushText(
+      context,
+      focused?.kind === "cloze-bank" ? BANK_INPUT_HELP : INPUT_HELP,
+      "muted",
+    );
     return;
   }
 

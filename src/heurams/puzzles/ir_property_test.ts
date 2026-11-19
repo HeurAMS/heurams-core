@@ -27,6 +27,7 @@ import {
   type ColumnViewNode,
   type GridViewNode,
   PUZZLE_IR_VERSION,
+  PUZZLE_MATERIALIZER_VERSION,
   puzzleCapabilities,
   PuzzleError,
   type PuzzleGrading,
@@ -223,6 +224,11 @@ function randomViewNode(rng: Rng, depth: number): ViewNode {
             : {}),
         };
       });
+      const blankCount = tokens.filter((token) => token.type === "blank")
+        .length;
+      // bank 只允许多空且每个空位恰好一个词（重复答案按次数保留）；
+      // 单空题带 bank 是泄题，校验器会拒绝，所以生成器不造。
+      const withBank = blankCount >= 2 && chance(rng, 0.5);
       return {
         type: "cloze",
         tokens,
@@ -230,11 +236,11 @@ function randomViewNode(rng: Rng, depth: number): ViewNode {
           ? { label: randomString(rng, { maxLength: 8 }) }
           : {}),
         ...(chance(rng, 0.4) ? { size: pick(rng, GAP_SIZES) } : {}),
-        ...(chance(rng, 0.4)
+        ...(withBank
           ? {
             bank: randomArray(
               rng,
-              int(rng, 0, 4),
+              blankCount,
               (localRng) =>
                 randomString(localRng, { minLength: 1, maxLength: 6 }),
             ),
@@ -336,6 +342,7 @@ function randomPuzzleInstance(rng: Rng): PuzzleInstance {
   const view = randomViewNode(rng, 0);
   return {
     irVersion: PUZZLE_IR_VERSION,
+    materializerVersion: PUZZLE_MATERIALIZER_VERSION,
     id: `id-${randomString(rng, { maxLength: 8 })}`,
     kind: `kind-${randomString(rng, { maxLength: 8 })}`,
     seed: `seed-${randomString(rng, { maxLength: 8 })}`,
@@ -713,6 +720,13 @@ Deno.test("IR 属性: 随机注入非法顶层字段 / grading 必须被拒绝",
     const invalidMutations: Array<() => unknown> = [
       () => ({ ...instance, irVersion: 2 }),
       () => ({ ...instance, irVersion: "1" }),
+      () => {
+        const missingMaterializer: Record<string, unknown> = { ...instance };
+        delete missingMaterializer["materializerVersion"];
+        return missingMaterializer;
+      },
+      () => ({ ...instance, materializerVersion: 1 }),
+      () => ({ ...instance, materializerVersion: "2" }),
       () => ({ ...instance, id: "" }),
       () => ({ ...instance, id: 42 }),
       () => ({ ...instance, kind: null }),

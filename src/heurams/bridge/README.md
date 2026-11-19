@@ -14,6 +14,13 @@ deno task bridge:build
 
 ## 协议 v1
 
+> 协议版本 / 方法 / 错误码 / state 字段的唯一源是
+> [`protocol_schema.ts`](./protocol_schema.ts)；
+> 本节的表格便于阅读，但可能过期。改协议后运行 `./tools/heur codegen` 同步
+> `KiriMemo/lib/core/core_bridge_protocol.g.dart` 与
+> `KiriMemo/docs/PROTOCOL.md`， 再用 `./tools/heur codegen --check`
+> 校验（`heur verify` 已包含该步骤）。
+
 所有方法同步，参数/返回值都是 JSON 字符串；统一 envelope：
 
 ```json

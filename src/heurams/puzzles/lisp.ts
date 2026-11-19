@@ -136,6 +136,7 @@ import {
   type NormalizeRule,
   type ProgressViewNode,
   PUZZLE_IR_VERSION,
+  PUZZLE_MATERIALIZER_VERSION,
   puzzleCapabilities,
   type PuzzleDraft,
   PuzzleError,
@@ -266,6 +267,7 @@ function assertDraft(
     : "lisp-puzzle";
   const instance: PuzzleInstance = {
     irVersion: PUZZLE_IR_VERSION,
+    materializerVersion: PUZZLE_MATERIALIZER_VERSION,
     id: `draft:${source.name}`,
     kind: source.name,
     seed,

@@ -25,6 +25,29 @@ import type { Rating } from "../models/particles/types.ts";
 /** IR 版本；任何不兼容的字段/语义变化都必须 bump */
 export const PUZZLE_IR_VERSION = 1 as const;
 
+/**
+ * 题面物化器版本（整数；物化语义变化时 +1）
+ *
+ * 与 `irVersion` 分工不同：
+ *
+ * - `irVersion` 约束**视图/判分契约的形状**（前端要支持的原语/字段）；
+ * - `materializerVersion` 约束**同一份形状的语义**（挖空策略、bank 生成规则等）。
+ *
+ * 历史：
+ *
+ * - 1（隐式，无字段）：旧物化器。单空 cloze 也生成 bank；前端没有统一的
+ *   bank 占用语义，各方自行处理。
+ * - 2：单空 cloze 不再生成 bank（回退文本输入，避免"唯一候选=泄题"）；
+ *   bank 只在多空时生成，等于各空答案词的**多重集合**（重复答案保留多份）；
+ *   前端占用按"值的使用次数"判定（见 `bank.ts`）。该版本号与 KiriMemo 旧本地
+ *   常量 `kCorePuzzleBankVersion=2` 的语义对齐，宿主不再自造版本号。
+ *
+ * 冻结题面（`MachineSnapshot.position.puzzle` / 宿主存档）带旧版本时必须
+ * **重建**而不是继续渲染：`assertPuzzleInstance()` 拒绝非当前版本；
+ * `LearningMachine.fromSnapshot()` 会按 `(seed, 题 id)` 确定性重建。
+ */
+export const PUZZLE_MATERIALIZER_VERSION = 2 as const;
+
 /** repo/puzzles/*.lisp 里的一份谜题源 */
 export type PuzzleSource = {
   /** 谜题名（通常是文件名去掉 .lisp） */
@@ -97,6 +120,14 @@ export type ProgressViewNode = {
   label?: string;
 };
 
+/**
+ * 词库点选所需的最少空位数
+ *
+ * 单空题若给 bank，唯一候选就是答案（点即答对），因此物化器只在多空时生成
+ * bank，前端也只对 `bank.length >= CLOZE_BANK_MIN_BLANKS` 的 cloze 渲染点选。
+ */
+export const CLOZE_BANK_MIN_BLANKS = 2 as const;
+
 /** 填空 token */
 export type ClozeToken =
   | { type: "text"; text: string }
@@ -116,14 +147,19 @@ export type ClozeViewNode = {
   label?: string;
   size?: "sm" | "md" | "lg";
   /**
-   * 选词填空的候选词（可选）。
+   * 选词填空的词库（可选）。**产品语义（materializerVersion >= 2）**：
    *
-   * 实际语义以当前实现为准（容易误解，前端请按能力判断）：
+   * - 只有**多空** cloze（空位 >= {@link CLOZE_BANK_MIN_BLANKS}）才允许带 bank；
+   *   单空 cloze 的 bank 会退化成"唯一候选=答案"，物化器**不生成** bank，
+   *   前端必须回退为文本输入；
+   * - bank 是**各空答案词的多重集合**：每个空位恰好对应一个词，重复答案会出现
+   *   多次（例如两个空都填 "hablo" → bank 里有 2 个 "hablo"），**不含干扰词**；
+   * - 词序由题目 seed 确定性打乱；bank 有重复词是正常语义，不是数据错误；
+   * - 前端做"选词填空"占用判断时**按值的使用次数**而不是下标（见
+   *   `bank.ts`：已用次数 < 词库中该值的次数才可选）；不渲染 bank 的前端
+   *   统一回退文本输入。
    *
-   * - 只有 **legacy cloze** 会生成 bank，且只包含各空位的答案词（含重复，不去重），
-   *   **不包含干扰词**；词序由题目 seed 确定性打乱；
-   * - Lisp 自定义 cloze 目前**无法**生成 bank（DSL 的 cloze 原语只接受 label/size）；
-   * - 旧 IR 或没有 bank 时，前端应回退到文本输入。
+   * 旧 IR（materializerVersion < 2）可能带单空 bank；按契约应重建题面。
    */
   bank?: string[];
 };
@@ -282,6 +318,13 @@ export type PuzzleOutcome = {
 /** 谜题实例（UI 消费的唯一形态） */
 export type PuzzleInstance = {
   irVersion: typeof PUZZLE_IR_VERSION;
+  /**
+   * 题面物化器版本（语义版本；见 {@link PUZZLE_MATERIALIZER_VERSION}）
+   *
+   * 宿主/存档恢复时用它判断冻结题面是否还能继续渲染：不是当前版本就重建。
+   * 缺失（旧存档）按 1 处理——必须重建。
+   */
+  materializerVersion: typeof PUZZLE_MATERIALIZER_VERSION;
   /** 稳定 id：atom ident + 阶段/序号，便于日志与快照 */
   id: string;
   /** 谜题名/来源（legacy 用 __origin__，Lisp 用文件名） */
@@ -335,6 +378,24 @@ export function assertPuzzleInstance(
       `不支持的谜题 IR 版本: ${String(value["irVersion"])}（期望 ${
         String(PUZZLE_IR_VERSION)
       }）`,
+    );
+  }
+  const materializerVersion = value["materializerVersion"];
+  if (
+    materializerVersion !== undefined &&
+    materializerVersion !== PUZZLE_MATERIALIZER_VERSION
+  ) {
+    throw new PuzzleError(
+      `谜题题面物化版本过旧: ${String(materializerVersion)}（当前 ${
+        String(PUZZLE_MATERIALIZER_VERSION)
+      }）；冻结题面需要按 (seed, 题 id) 重建`,
+    );
+  }
+  if (materializerVersion === undefined) {
+    throw new PuzzleError(
+      `PuzzleInstance.materializerVersion 缺失（旧题面，当前 ${
+        String(PUZZLE_MATERIALIZER_VERSION)
+      }）：调用方应先按 (seed, 题 id) 重建，再校验`,
     );
   }
   for (const key of ["id", "kind", "seed"] as const) {
@@ -494,6 +555,7 @@ function assertViewNode(value: unknown, path: string): void {
       if (!Array.isArray(tokens)) {
         throw new PuzzleError(`${path}.tokens 必须是数组`);
       }
+      let blankCount = 0;
       for (const [index, token] of tokens.entries()) {
         if (!isPlainObject(token)) {
           throw new PuzzleError(`${path}.tokens[${index}] 非法`);
@@ -510,15 +572,29 @@ function assertViewNode(value: unknown, path: string): void {
               throw new PuzzleError(`${tokenPath}.width 必须是正整数`);
             }
           }
+          blankCount += 1;
         } else throw new PuzzleError(`${path}.tokens[${index}].type 非法`);
       }
       optionalString(value, "label", path);
       optionalEnum(value, "size", path, GAP_SIZES);
       if (value["bank"] !== undefined) {
-        if (!Array.isArray(value["bank"])) {
+        const rawBank = value["bank"];
+        if (!Array.isArray(rawBank)) {
           throw new PuzzleError(`${path}.bank 必须是字符串数组`);
         }
-        for (const [index, word] of value["bank"].entries()) {
+        if (blankCount < CLOZE_BANK_MIN_BLANKS) {
+          throw new PuzzleError(
+            `${path}.bank 只允许出现在多空（>=${CLOZE_BANK_MIN_BLANKS} 个 blank）的 cloze 上；` +
+              `单空题必须回退文本输入（收到 ${blankCount} 个 blank）`,
+          );
+        }
+        if (rawBank.length !== blankCount) {
+          throw new PuzzleError(
+            `${path}.bank 必须每个空位恰好一个答案词（重复答案按次数保留）：` +
+              `bank=${rawBank.length} / blank=${blankCount}`,
+          );
+        }
+        for (const [index, word] of rawBank.entries()) {
           if (typeof word !== "string" || word.length === 0) {
             throw new PuzzleError(`${path}.bank[${index}] 必须是非空字符串`);
           }

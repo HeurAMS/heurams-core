@@ -13,7 +13,7 @@ API。
 | `model.ts`                                      | 纯逻辑：控件遍历、`buildInteraction`、`buildFeedback`、服务端 JSON 校验（无 DOM）   |
 | `styles.css`                                    | 现代响应式 UI、深色模式、`prefers-reduced-motion`、CJK 友好                         |
 | `index.html`                                    | 页面骨架                                                                            |
-| `renderer_test.ts`                              | 21 个纯逻辑测试（`@std/assert`，不依赖 DOM 库）                                     |
+| `renderer_test.ts`                              | 23 个纯逻辑测试（`@std/assert`，不依赖 DOM 库）                                     |
 | `protocol.ts`                                   | 与 Deno 服务端的协议类型（浏览器/服务端共用）                                       |
 | `server.ts` / `main.ts`                         | Deno 侧 HTTP 层 + 入口（Lead 维护）                                                 |
 | `repo_controller.ts` / `showcase_controller.ts` | 真实复习 / 三型 showcase 的会话 controller                                          |
@@ -74,6 +74,9 @@ core 的 `gradePuzzle` 决定（open question 的 IR
 ## 交互约定
 
 - `input` / `cloze.blank`：文本槽 → `values[slot] = string`；
+- **多空 cloze 的 `bank`**：点词填入最左空位（占用按值的使用次数，重复答案
+  可分别使用），点已填的空位清空；提交时仍写 `values[slot] = "词"`。单空 / 无
+  bank 的 cloze 渲染成文本输入，**不会**把唯一候选做成点选；
 - `choices`：单选 → option id 字符串，多选 → `string[]`；
 - `self-rate`：点击 0–5 即提交 `{ mode: "self", rating }`（若视图自带 submit
   则为选择→提交两步）；
@@ -83,7 +86,10 @@ core 的 `gradePuzzle` 决定（open question 的 IR
 
 ## 已验证
 
-- `deno test .` 覆盖 `renderer_test.ts`（21 个纯逻辑测试，只测 `model.ts`）；
+- `deno test .` 覆盖 `renderer_test.ts`（23 个纯逻辑测试，只测 `model.ts`）；
+- 多空 cloze 词库点选与单空回退由 `puzzles/bank.ts` 共享语义单点定义，
+  [`conformance/`](../conformance/README.md) 对 TUI/Web 跑同一批 真实 IR fixture
+  断言（交互与判分一致）；
 - 人工验证：真实 cngk `--repo build/repo-cngk --limit 3` 跑过真实
   cloze/recognition；从分发内容包启动时 showcase 可跑完 recognition → cloze →
   mcq → 完成页 → 重置。
@@ -97,7 +103,10 @@ core 的 `gradePuzzle` 决定（open question 的 IR
 - cngk 的 cloze 当前 demo 默认 `min_denominator = " 2"`（至少保留约一半词
   作为上下文）；若配置成经典旧值 `" 1"`，所有词都可能被挖空，页面会只剩一排
   空输入。
-- 参考渲染器（Web/lite）**不渲染 `cloze.bank` 词库**：带词库的 cloze 会退化为
-  文本输入。KiriMemo 已实现词库点选；跨端 conformance 仍是 TODO。
+- 主渲染器（`renderer.ts`）已实现 `cloze.bank` 点选；`lite.html` 调试前端仍把
+  所有 cloze 渲染成文本输入（调试/填充答案够用，不作为 conformance 参考实现）。
+- 浏览器 DOM 渲染器没有自动化测试（仓库不引入 DOM 库）：`renderer.ts` 的点选
+  逻辑与 `model.ts`/`bank.ts` 共用同一份纯逻辑，`renderer_test.ts` +
+  `conformance/` 覆盖行为；DOM 层只做 type-check 与人工 `heur ui probe`。
 - 仅参考实现：生产前端（WebKit/移动端）应共享 Protocol + IR conformance 测试集，
   再各自实现 platform-native 组件。

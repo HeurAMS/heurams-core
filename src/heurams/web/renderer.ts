@@ -18,6 +18,13 @@
  */
 
 import type { Rating } from "../models/particles/types.ts";
+import {
+  assignBankWord,
+  bankWordChoices,
+  bankWordRemaining,
+  type ClozeBankLayout,
+  clozeBankLayout,
+} from "../puzzles/bank.ts";
 import type {
   ButtonViewNode,
   ChoicesViewNode,
@@ -170,6 +177,12 @@ class PuzzleDomRenderer implements PuzzleRenderer {
     string,
     HTMLInputElement | HTMLTextAreaElement
   >();
+  /** 词库点选：空位 → 当前填入的值（只含已填；提交时并入 text） */
+  #bankAnswers: Record<string, string> = {};
+  /** 词库空位元素（判分后标绿/标红；重渲染时自动清理失效元素） */
+  readonly #bankBlankControls = new Map<string, HTMLButtonElement>();
+  /** 词库词条按钮（锁定/用完态由 #syncDisabled 统一处理） */
+  #bankWordButtons: HTMLButtonElement[] = [];
   readonly #choiceControls = new Map<string, ChoiceControl>();
   readonly #rateButtons: HTMLButtonElement[] = [];
   readonly #revealControls: RevealControl[] = [];
@@ -229,6 +242,10 @@ class PuzzleDomRenderer implements PuzzleRenderer {
     for (const [slot, element] of this.#textControls) {
       text[slot] = element.value;
     }
+    // 词库点选的作答与文本输入走同一个 draft.text 通道（cloze slot → 词）。
+    for (const [slot, value] of Object.entries(this.#bankAnswers)) {
+      text[slot] = value;
+    }
     const choices: Record<string, readonly string[]> = {};
     for (const [slot, control] of this.#choiceControls) {
       choices[slot] = control.inputs
@@ -260,12 +277,12 @@ class PuzzleDomRenderer implements PuzzleRenderer {
       if (reveal.open === "after-submit") reveal.element.open = true;
     }
 
-    // 文本/填空：按权威 details 给输入框标绿/标红，便于快速定位
+    // 文本/填空：按权威 details 给输入框/词库空位标绿/标红，便于快速定位
     if (outcome.details !== undefined) {
       for (const [slot, correct] of Object.entries(outcome.details)) {
-        this.#textControls.get(slot)?.classList.add(
-          correct ? "hw-correct" : "hw-wrong",
-        );
+        const className = correct ? "hw-correct" : "hw-wrong";
+        this.#textControls.get(slot)?.classList.add(className);
+        this.#bankBlankControls.get(slot)?.classList.add(className);
       }
     }
 
@@ -286,6 +303,9 @@ class PuzzleDomRenderer implements PuzzleRenderer {
       button.classList.remove("hw-rate-selected");
     }
     for (const element of this.#textControls.values()) {
+      element.classList.remove("hw-correct", "hw-wrong");
+    }
+    for (const element of this.#bankBlankControls.values()) {
       element.classList.remove("hw-correct", "hw-wrong");
     }
     this.#syncDisabled();
@@ -309,7 +329,7 @@ class PuzzleDomRenderer implements PuzzleRenderer {
 
   focusFirst(): void {
     const preferred = this.#root.querySelector<HTMLElement>(
-      ".hw-input, .hw-choice-input, .hw-rate-btn",
+      ".hw-bank-word:not([disabled]), .hw-input, .hw-choice-input, .hw-rate-btn",
     );
     preferred?.focus({ preventScroll: true });
   }
@@ -337,6 +357,12 @@ class PuzzleDomRenderer implements PuzzleRenderer {
       }
     }
     for (const button of this.#rateButtons) button.disabled = locked;
+    for (const button of this.#bankWordButtons) {
+      button.disabled = locked || button.dataset["remaining"] === "0";
+    }
+    for (const element of this.#bankBlankControls.values()) {
+      element.disabled = locked || element.dataset["filled"] !== "true";
+    }
     for (const button of this.#submitButtons) button.disabled = locked;
     for (const button of this.#resetButtons) button.disabled = locked;
   }
@@ -537,13 +563,23 @@ class PuzzleDomRenderer implements PuzzleRenderer {
   }
 
   #renderCloze(node: ClozeViewNode): HTMLElement {
+    // 多空 bank 走点选；无 bank / 单空（含旧 IR 单空 bank）回退文本输入。
+    const layout = clozeBankLayout(node);
+    if (layout !== null) return this.#renderBankCloze(node, layout);
+    return this.#renderTextCloze(node);
+  }
+
+  /** 文本输入型 cloze（无 bank / 单空回退） */
+  #renderTextCloze(node: ClozeViewNode): HTMLElement {
     const wrapper = createElement("div", "hw-cloze");
     wrapper.setAttribute("role", "group");
     if (node.label !== undefined) {
       wrapper.setAttribute("aria-label", node.label);
       wrapper.append(createElement("p", "hw-label", node.label));
     }
-    if (node.size !== undefined) wrapper.classList.add(`hw-cloze-${node.size}`);
+    if (node.size !== undefined) {
+      wrapper.classList.add("hw-cloze-" + node.size);
+    }
 
     let blankIndex = 0;
     for (const token of node.tokens) {
@@ -562,11 +598,130 @@ class PuzzleDomRenderer implements PuzzleRenderer {
         input.placeholder = token.placeholder;
       }
       const width = Math.min(40, Math.max(4, token.width ?? 8));
-      input.style.width = `${width}ch`;
+      input.style.width = width + "ch";
       this.#textControls.set(token.id, input);
       wrapper.append(input);
     }
     return wrapper;
+  }
+
+  /**
+   * 多空词库点选 cloze
+   *
+   * 点词 → 填入第一个空位（同值多份时按剩余次数判断，重复答案不会卡死）；
+   * 点已填的空位 → 清空。行为与 TUI 参考实现共享 `puzzles/bank.ts` 的语义。
+   */
+  #renderBankCloze(
+    node: ClozeViewNode,
+    layout: ClozeBankLayout,
+  ): HTMLElement {
+    const wrapper = createElement("div", "hw-cloze hw-cloze-bank");
+    wrapper.setAttribute("role", "group");
+    if (node.size !== undefined) {
+      wrapper.classList.add("hw-cloze-" + node.size);
+    }
+
+    const render = (): void => {
+      // 清掉上一轮渲染后已脱离文档的元素登记
+      for (const [slot, element] of [...this.#bankBlankControls]) {
+        if (!element.isConnected) this.#bankBlankControls.delete(slot);
+      }
+      this.#bankWordButtons = this.#bankWordButtons.filter((button) =>
+        button.isConnected
+      );
+
+      const tokens = createElement("div", "hw-bank-tokens");
+      let blankIndex = 0;
+      for (const token of node.tokens) {
+        if (token.type === "text") {
+          tokens.append(createElement("span", "hw-cloze-text", token.text));
+          continue;
+        }
+        blankIndex += 1;
+        const value = this.#bankAnswers[token.id] ?? "";
+        const blank = createElement("button", "hw-bank-blank");
+        blank.type = "button";
+        blank.dataset["slot"] = token.id;
+        blank.dataset["filled"] = value === "" ? "false" : "true";
+        blank.setAttribute("aria-label", describeBlank(node.label, blankIndex));
+        if (value === "") {
+          blank.textContent = token.placeholder ?? "＿＿";
+          blank.classList.add("hw-bank-blank-empty");
+        } else {
+          blank.textContent = value;
+          blank.addEventListener("click", () => {
+            if (!this.#canEdit()) return;
+            this.#clearBankBlank(token.id);
+            render();
+          });
+        }
+        this.#bankBlankControls.set(token.id, blank);
+        tokens.append(blank);
+      }
+
+      wrapper.replaceChildren();
+      if (node.label !== undefined) {
+        wrapper.append(createElement("p", "hw-label", node.label));
+      }
+      wrapper.append(tokens);
+      wrapper.append(this.#renderBankWords(layout, render));
+      this.#syncDisabled();
+    };
+
+    render();
+    return wrapper;
+  }
+
+  /** 词库词条行；`rerender` 在点词成功后重画当前 cloze 节点 */
+  #renderBankWords(
+    layout: ClozeBankLayout,
+    rerender: () => void,
+  ): HTMLElement {
+    const host = createElement("div", "hw-bank-words");
+    host.append(createElement("span", "hw-bank-label", "词库："));
+    for (const choice of bankWordChoices(layout.bank)) {
+      const remaining = bankWordRemaining(
+        layout.bank,
+        this.#bankAnswers,
+        choice.word,
+      );
+      const button = createElement("button", "hw-bank-word");
+      button.type = "button";
+      button.dataset["word"] = choice.word;
+      button.dataset["remaining"] = String(remaining);
+      const label = choice.total > 1
+        ? choice.word + "（" + remaining + "/" + choice.total + "）"
+        : choice.word;
+      button.textContent = label;
+      if (remaining === 0) button.classList.add("hw-bank-word-used");
+      button.setAttribute(
+        "aria-label",
+        remaining === 0 ? choice.word + "（已用完）" : label,
+      );
+      button.addEventListener("click", () => {
+        if (!this.#canEdit()) return;
+        const next = assignBankWord(layout, this.#bankAnswers, choice.word);
+        if (next === null) return;
+        this.#bankAnswers = next;
+        rerender();
+      });
+      this.#bankWordButtons.push(button);
+      host.append(button);
+    }
+    return host;
+  }
+
+  /** 当前是否允许编辑（输入阶段 + 未销毁 + 非请求中） */
+  #canEdit(): boolean {
+    return !this.#disposed && this.#phase === "input" && !this.#busy;
+  }
+
+  /** 清空一个词库空位（点已填空位） */
+  #clearBankBlank(slot: string): void {
+    if (!(slot in this.#bankAnswers)) return;
+    const next: Record<string, string> = { ...this.#bankAnswers };
+    delete next[slot];
+    this.#bankAnswers = next;
   }
 
   #renderChoices(node: ChoicesViewNode): HTMLElement {

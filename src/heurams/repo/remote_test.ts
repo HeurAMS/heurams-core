@@ -640,3 +640,65 @@ Deno.test("remote: 远端文件名与本地内容包常量一致", () => {
     PACKAGE_FILE_NAMES.snapshot,
   );
 });
+
+Deno.test("remote: Content-Length 超限时立即拒绝", async () => {
+  const body = new Uint8Array(2048);
+  const server: MockServer = {
+    calls: [],
+    fetch: () =>
+      Promise.resolve(
+        new Response(body, {
+          status: 200,
+          headers: { "content-length": String(body.byteLength) },
+        }),
+      ),
+  };
+  await assertRejects(
+    () => fetchRemotePackage(BASE_URL, { fetch: server.fetch, maxBytes: 1024 }),
+    RepoError,
+    "大小上限",
+  );
+});
+
+Deno.test("remote: 无 Content-Length 时流式累计并超限取消", async () => {
+  const chunks = [
+    new Uint8Array(600),
+    new Uint8Array(600),
+    new Uint8Array(600),
+  ];
+  let index = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (index >= chunks.length) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(chunks[index++]);
+    },
+  });
+  const server: MockServer = {
+    calls: [],
+    fetch: () => Promise.resolve(new Response(stream, { status: 200 })),
+  };
+  await assertRejects(
+    () => fetchRemotePackage(BASE_URL, { fetch: server.fetch, maxBytes: 1024 }),
+    RepoError,
+    "大小上限",
+  );
+});
+
+Deno.test("remote: maxBytes 必须是正整数，非法值在发请求前报错", async () => {
+  const server: MockServer = {
+    calls: [],
+    fetch: () => Promise.reject(new Error("should not fetch")),
+  };
+  for (const value of [0, -1, 1.5, Number.NaN]) {
+    await assertRejects(
+      () =>
+        fetchRemotePackage(BASE_URL, { fetch: server.fetch, maxBytes: value }),
+      RepoError,
+      "maxBytes",
+    );
+  }
+  assertEquals(server.calls.length, 0);
+});

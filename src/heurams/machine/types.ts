@@ -71,6 +71,9 @@ export type MachineSnapshot = {
      *
      * 存在快照里而不是恢复时重新生成：题面/选项顺序/挖空位置必须和中断前完全一致。
      * 旧快照可能没有该字段（undefined），恢复时会按 seed 重新物化。
+     *
+     * 题面自带 `materializerVersion`；恢复时版本不是当前值（含旧快照的
+     * undefined）会按 `(seed, 题 id)` 确定性重建题面而不是继续渲染旧语义。
      */
     puzzle?: PuzzleInstance | null;
   };

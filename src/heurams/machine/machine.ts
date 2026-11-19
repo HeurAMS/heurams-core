@@ -27,6 +27,10 @@
  * 注意：快照包含机器状态、Atom.runtime、**当前谜题实例**与会话 seed；repo 内容与
  * algodata 由 repo 层持久化（algodata 本来就是唯一可变状态）。当前题面冻结在快照里，
  * 恢复后不会重新随机；谜题随机由 `(seed, 题 id)` 确定性派生。
+ *
+ * 冻结题面带 `PuzzleInstance.materializerVersion`：恢复时版本不是当前值
+ * （或旧快照没有该字段）就按 `(seed, 题 id)` **确定性重建**题面，保证物化语义
+ * 升级（如单空 cloze 不再生成 bank）对所有宿主一致生效，宿主不再自造版本号。
  * @module
  */
 
@@ -35,6 +39,7 @@ import type { AtomRuntime, SchedulableAtom } from "../models/particles/mod.ts";
 import { gradePuzzle } from "../puzzles/grade.ts";
 import {
   assertPuzzleInstance,
+  PUZZLE_MATERIALIZER_VERSION,
   type PuzzleInstance,
   type PuzzleInteraction,
   type PuzzleOutcome,
@@ -237,9 +242,18 @@ export class LearningMachine {
     if (position.puzzle === null || position.puzzle === undefined) {
       // 旧快照没有冻结题面：按 seed + 题 id 重新物化（确定性）
       machine.#puzzle = machine.#materializeCurrentPuzzle();
-    } else {
+    } else if (
+      (position.puzzle as { readonly materializerVersion?: unknown })
+        .materializerVersion === PUZZLE_MATERIALIZER_VERSION
+    ) {
       assertPuzzleInstance(position.puzzle);
       machine.#puzzle = position.puzzle;
+    } else {
+      // 冻结题面来自旧物化器（缺 materializerVersion 或语义已变）：
+      // 按 (seed, 题 id) 确定性重建，而不是继续渲染旧题面。语义变化包括单空
+      // cloze 不再带 bank、bank 占用语义修正等；仓库身份由调用方用
+      // repoContentHash 校验，重建结果与中断前同题。
+      machine.#puzzle = machine.#materializeCurrentPuzzle();
     }
     return machine;
   }

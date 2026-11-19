@@ -22,7 +22,8 @@ repo/puzzles/<name>.lisp  ──core 物化──▶  PuzzleInstance (IR v1)  �
 
 ```ts
 type PuzzleInstance = {
-  irVersion: 1;
+  irVersion: 1; // 视图/判分契约版本
+  materializerVersion: 2; // 题面物化**语义**版本（语义变化 +1）
   id: string; // 稳定题 id，如 "u1:0:0"
   kind: string; // "recognition" | "cloze" | "mcq" | "typing" | ...
   seed: string; // 物化随机种子
@@ -33,6 +34,18 @@ type PuzzleInstance = {
   capabilities: ViewNodeType[]; // view 用到的原语集合
 };
 ```
+
+`irVersion` 只在视图/判分**形状**不兼容时升级；`materializerVersion` 表示
+**同一形状下的物化语义**（挖空策略、bank 生成规则等）。冻结题面（machine 快照 /
+宿主存档）必须带当前 `materializerVersion`：
+
+- `assertPuzzleInstance()` 拒绝缺失或过旧的版本；
+- `LearningMachine.fromSnapshot()` 对旧题面按 `(seed, 题 id)` **确定性重建**，
+  宿主（KiriMemo 等）不再自造 `kCorePuzzleBankVersion` 之类的本地版本号；
+- bridge 的 `state.instance` / snapshot 里的 `position.puzzle` 原样暴露该字段。
+
+版本历史：`1`（隐式，旧物化器）→ `2`（单空 cloze 不再生成 bank、多空 bank
+按答案多重集合、前端占用按值次数判定）。
 
 ### `view` 原语（IR v1）
 
@@ -55,10 +68,29 @@ type PuzzleInstance = {
 新增原语 = **IR 版本升级 + 前端实现**；新增题型不需要。未知原语的降级策略由前端
 决定（建议渲染为文本/隐藏，不能让整个页面崩）。
 
-> **`cloze.bank` 语义**：只有 legacy cloze 会生成 `bank`，且只包含各空位的答案词
-> （不去重、不造干扰词）；Lisp 自定义 cloze 目前无法生成 `bank`。参考 TUI
-> （`puzzles/tui/`）与 Web（`web/`）**当前都不渲染 bank**，会回退为文本输入；
-> 需要选词交互的前端要自行实现，并按这个语义消费 `bank`。
+### `cloze.bank` 语义（materializerVersion = 2）
+
+- **只有多空 cloze 才带 `bank`**（空位 >= `CLOZE_BANK_MIN_BLANKS` = 2）。单空题
+  生成 `bank` 会退化成"唯一候选 = 答案"（点即答对），因此物化器不生成；前端
+  也必须把单空题（以及缺失 `bank` 的旧 IR）回退为**文本输入**。
+- `bank` 是各空答案词的**多重集合**：每个空位恰好一个词，重复答案以相同值的
+  多份出现（如两个空都填 `hablo` → `["hablo", "hablo"]`；三空
+  `hablo/hablo/comes` 时 bank 是 `["hablo", "comes", "hablo"]` 这类排列）；
+  **不含干扰词**，词序由 seed 确定性打乱。
+- 目前只有 legacy cloze 会生成 `bank`；Lisp 自定义 cloze 仍无法生成（DSL 的
+  cloze 原语只接受 label/size），需要写选词题时可先走 legacy 配置。
+- **占用按值的使用次数判定**：某词可选当且仅当
+  `已填入该值的次数 < bank 中该值的次数`。不要用"bank 下标是否被用过"判断，
+  也不要把 bank 去重——两个同答案的空位会因此永远填不满（历史卡死 bug）。
+  共享实现见 [`bank.ts`](./bank.ts)（`clozeBankLayout` / `bankWordRemaining` /
+  `assignBankWord`）。
+- 交互格式不变：cloze 空位仍是
+  `interaction.values[blankSlot] = "词"`（字符串）， 点选与文本输入走同一份
+  `PuzzleInteraction`，判分只看 `grading.expected`。
+
+参考前端都已实现两条路径：TUI（数字键选词、Backspace 撤回最后空位）与 Web
+（点词填空、点空位清空），行为由 `bank.ts` 单点定义；跨端 conformance 见
+[`conformance/README.md`](../conformance/README.md)。
 
 ### `grading` 与交互
 
@@ -177,16 +209,25 @@ const result = await runPuzzleTui(machine.puzzle!, {
 if (!result.aborted) machine.reportInteraction(result.interaction);
 ```
 
-按键：Tab/↑↓ 切焦点；字符/Backspace 编辑；choices ←/→ 或数字；多选空格；
-self-rate 0–5 立即提交；Enter 提交 auto 题；h 切提示/答案；r 重置；Ctrl-C 退出
-（文本输入聚焦时 q/r/h 是普通字符）。
+按键：Tab/↑↓ 切焦点；字符/Backspace 编辑；choices ←/→ 或数字；多选空格； **多空
+cloze 词库数字 1–9 选词（填入第一个空位），Backspace 撤回最后空位**； self-rate
+0–5 立即提交；Enter 提交 auto 题；h 切提示/答案；r 重置；Ctrl-C 退出
+（文本输入聚焦时 q/r/h 是普通字符）。单空/无 bank 的 cloze 仍是文本输入。
 
 ### Web 参考渲染器
 
 `src/heurams/web/` 是同一份 IR 的浏览器参考前端（`deno task web:demo`）。 它只
-fetch `PuzzleInstance` / 提交 `PuzzleInteraction`，不执行 Lisp；详见
+fetch `PuzzleInstance` / 提交 `PuzzleInteraction`，不执行 Lisp；cloze 同样实现
+了词库点选（点词填入最左空位、点已填空位清空）与单空文本输入两条路径。详见
 [`web/README.md`](../web/README.md)。`--showcase` 可依次展示
 recognition/cloze/mcq。
+
+### 跨前端 conformance
+
+[`conformance/`](../conformance/README.md) 用真实物化管线生成并落盘 IR fixture
+（单空 / 多空 / 重复答案 / 带 materials 的 repo），TUI 与 Web 参考前端对同一份
+fixture 断言"渲染出的空位/可选词 + 交互 + 判分结果"一致。fixture 也可被 KiriMemo
+直接复用；新增/修改题面语义时先升级 `materializerVersion` 再重新生成 fixture。
 
 ### cngk 真实复习 demo
 
@@ -219,8 +260,12 @@ demo 的行为：
 
 ## 7. 当前状态
 
-- ✅ IR v1 契约/校验/判分、legacy 三型适配、Lisp DSL、machine
-  集成、快照冻结题面、 repo v2 `puzzles/` 加载/哈希、测试（见 `*_test.ts`）；
+- ✅ IR v1 契约/校验/判分、`materializerVersion` 语义版本与旧题面重建、legacy
+  三型适配、Lisp DSL、machine 集成、快照冻结题面、repo v2 `puzzles/`
+  加载/哈希、测试（见 `*_test.ts`）；
 - ✅ TUI 参考渲染器 + 交互控制器 + cngk 真实复习 demo（`repo/review_demo.ts`）；
+- ✅ 多空 cloze 词库语义收口：单空回退文本输入、bank 按答案多重集合、占用按值
+  次数；TUI/Web 两条路径与共享 `bank.ts`；跨前端 conformance fixture + 测试；
 - TODO：Web/移动端的**原生前端渲染器**（把 IR 原语映射到最佳组件/动效/无障碍）、
-  `tts/audio` 等可选 capability、跨前端 conformance 测试集、IR 版本迁移策略。
+  `tts/audio` 等可选 capability、IR 版本迁移策略（`materializerVersion` 已提供
+  语义失效依据）。

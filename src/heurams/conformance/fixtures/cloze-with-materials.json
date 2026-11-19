@@ -1,0 +1,109 @@
+{
+  "irVersion": 1,
+  "materializerVersion": 2,
+  "id": "u/materials-cloze:0:0",
+  "kind": "cloze",
+  "seed": "conformance-materials-seed",
+  "needs": [
+    {
+      "path": "puzzles.FillBlank.__origin__",
+      "value": "cloze"
+    },
+    {
+      "path": "puzzles.FillBlank.text",
+      "value": "临安/春雨/初霁/宋词/明月/"
+    },
+    {
+      "path": "puzzles.FillBlank.delimiter",
+      "value": "/"
+    },
+    {
+      "path": "puzzles.FillBlank.min_denominator",
+      "value": 2
+    },
+    {
+      "path": "puzzles.FillBlank.__hint__",
+      "value": ""
+    }
+  ],
+  "data": {
+    "text": "临安/春雨/初霁/宋词/明月/",
+    "delimiter": "/",
+    "minDenominator": 2
+  },
+  "view": {
+    "type": "column",
+    "gap": "md",
+    "children": [
+      {
+        "type": "cloze",
+        "tokens": [
+          {
+            "type": "text",
+            "text": "临安"
+          },
+          {
+            "type": "text",
+            "text": "春雨"
+          },
+          {
+            "type": "blank",
+            "id": "blank-0",
+            "width": 2
+          },
+          {
+            "type": "blank",
+            "id": "blank-1",
+            "width": 2
+          },
+          {
+            "type": "text",
+            "text": "明月"
+          }
+        ],
+        "bank": [
+          "初霁",
+          "宋词"
+        ],
+        "size": "md"
+      },
+      {
+        "type": "actions",
+        "children": [
+          {
+            "type": "button",
+            "action": "submit",
+            "label": "提交",
+            "tone": "primary"
+          },
+          {
+            "type": "button",
+            "action": "reset",
+            "label": "重置",
+            "tone": "neutral"
+          }
+        ]
+      }
+    ]
+  },
+  "grading": {
+    "mode": "auto",
+    "expected": {
+      "blank-0": "初霁",
+      "blank-1": "宋词"
+    },
+    "normalize": [
+      "trim"
+    ],
+    "rating": {
+      "correct": 4,
+      "wrong": 2
+    }
+  },
+  "capabilities": [
+    "actions",
+    "button",
+    "cloze",
+    "column"
+  ]
+}

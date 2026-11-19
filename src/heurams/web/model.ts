@@ -13,6 +13,7 @@
  */
 
 import type { Rating } from "../models/particles/types.ts";
+import { clozeBankLayout } from "../puzzles/bank.ts";
 import {
   assertPuzzleInstance,
   type ChoiceOption,
@@ -54,6 +55,13 @@ export interface BlankWidgetSpec {
   readonly label: string;
   readonly placeholder?: string;
   readonly width?: number;
+  /**
+   * 该空位是否属于多空词库点选（cloze.bank）
+   *
+   * 与 KiriMemo 的 `PuzzleBlankWidget.hasBank` 对齐：带词库时空位是点选，
+   * 不带词库（含单空 fallback）时是文本输入。
+   */
+  readonly hasBank: boolean;
 }
 
 /** 选择题（单选/多选） */
@@ -140,6 +148,9 @@ function collectWidgetsInto(
       }
       return;
     case "cloze": {
+      // 只有多空且带 bank 才是点选；单空题物化器不生成 bank，这里也用
+      // clozeBankLayout 兜底，旧 IR 的单空 bank 同样回退文本输入。
+      const hasBank = clozeBankLayout(node) !== null;
       let blankIndex = 0;
       for (const token of node.tokens) {
         if (token.type !== "blank") continue;
@@ -150,6 +161,7 @@ function collectWidgetsInto(
           label: describeBlank(node.label, blankIndex),
           placeholder: token.placeholder,
           width: token.width,
+          hasBank,
         });
       }
       return;
@@ -294,6 +306,30 @@ export function hasSubmitButton(view: ViewNode): boolean {
         return node.children.some(visit);
       case "button":
         return node.action === "submit";
+      default:
+        return false;
+    }
+  };
+  return visit(view);
+}
+
+/**
+ * 视图里是否有**多空词库** cloze（单空/无 bank 不算）
+ *
+ * 页面提示与宿主自动提交策略用：带词库的 cloze 应该让用户点词，而不是按
+ * "输入框内 Enter 即提交"的路径。
+ */
+export function hasClozeBank(view: ViewNode): boolean {
+  const visit = (node: ViewNode): boolean => {
+    switch (node.type) {
+      case "cloze":
+        return clozeBankLayout(node) !== null;
+      case "column":
+      case "row":
+      case "grid":
+      case "actions":
+      case "reveal":
+        return node.children.some(visit);
       default:
         return false;
     }

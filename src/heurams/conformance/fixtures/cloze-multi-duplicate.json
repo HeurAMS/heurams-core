@@ -1,0 +1,104 @@
+{
+  "irVersion": 1,
+  "materializerVersion": 2,
+  "id": "conformance/multi-duplicate:0:0",
+  "kind": "cloze",
+  "seed": "conformance-seed",
+  "needs": [
+    {
+      "path": "puzzles.FillBlank.__origin__",
+      "value": "cloze"
+    },
+    {
+      "path": "puzzles.FillBlank.text",
+      "value": "hablo/hablo/comes/"
+    },
+    {
+      "path": "puzzles.FillBlank.delimiter",
+      "value": "/"
+    },
+    {
+      "path": "puzzles.FillBlank.min_denominator",
+      "value": 1
+    },
+    {
+      "path": "puzzles.FillBlank.__hint__",
+      "value": ""
+    }
+  ],
+  "data": {
+    "text": "hablo/hablo/comes/",
+    "delimiter": "/",
+    "minDenominator": 1
+  },
+  "view": {
+    "type": "column",
+    "gap": "md",
+    "children": [
+      {
+        "type": "cloze",
+        "tokens": [
+          {
+            "type": "blank",
+            "id": "blank-0",
+            "width": 5
+          },
+          {
+            "type": "blank",
+            "id": "blank-1",
+            "width": 5
+          },
+          {
+            "type": "blank",
+            "id": "blank-2",
+            "width": 5
+          }
+        ],
+        "bank": [
+          "hablo",
+          "comes",
+          "hablo"
+        ],
+        "size": "md"
+      },
+      {
+        "type": "actions",
+        "children": [
+          {
+            "type": "button",
+            "action": "submit",
+            "label": "提交",
+            "tone": "primary"
+          },
+          {
+            "type": "button",
+            "action": "reset",
+            "label": "重置",
+            "tone": "neutral"
+          }
+        ]
+      }
+    ]
+  },
+  "grading": {
+    "mode": "auto",
+    "expected": {
+      "blank-0": "hablo",
+      "blank-1": "hablo",
+      "blank-2": "comes"
+    },
+    "normalize": [
+      "trim"
+    ],
+    "rating": {
+      "correct": 4,
+      "wrong": 2
+    }
+  },
+  "capabilities": [
+    "actions",
+    "button",
+    "cloze",
+    "column"
+  ]
+}

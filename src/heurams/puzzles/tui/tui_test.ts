@@ -19,9 +19,12 @@ import type { JsonObject } from "../../core/mod.ts";
 import type { KeyEvent } from "../../lispite/line_editor.ts";
 import { stringWidth } from "../../lispite/line_editor.ts";
 import type { Orbital, SchedulableAtom } from "../../models/particles/mod.ts";
+import { bankWordChoices } from "../bank.ts";
 import {
   type ChoicesViewNode,
+  type ClozeViewNode,
   PUZZLE_IR_VERSION,
+  PUZZLE_MATERIALIZER_VERSION,
   puzzleCapabilities,
   type PuzzleGrading,
   type PuzzleInstance,
@@ -31,6 +34,7 @@ import {
 import { PuzzleLibrary } from "../library.ts";
 import { materializePuzzle } from "../materialize.ts";
 import {
+  collectViewComponents,
   DenoTerminal,
   renderPuzzleFrame,
   runPuzzleTui,
@@ -234,6 +238,60 @@ function findChoices(view: ViewNode, slot: string): ChoicesViewNode {
   return found;
 }
 
+/** 取视图里的第一个 cloze 节点（TUI bank 测试用） */
+function findCloze(view: ViewNode): ClozeViewNode {
+  let found: ClozeViewNode | undefined;
+  const visit = (node: ViewNode): void => {
+    if (found !== undefined) return;
+    if (node.type === "cloze") {
+      found = node;
+      return;
+    }
+    if (
+      node.type === "column" || node.type === "row" || node.type === "grid" ||
+      node.type === "actions" || node.type === "reveal"
+    ) {
+      for (const child of node.children) visit(child);
+    }
+  };
+  visit(view);
+  assert(found !== undefined, "找不到 cloze 节点");
+  return found;
+}
+
+/** 词库里某个词对应的数字键（去重顺序 + 1；同值取第一个） */
+function bankDigit(instance: PuzzleInstance, word: string): number {
+  const bank = findCloze(instance.view).bank;
+  assert(bank !== undefined, "期望带 bank 的 cloze");
+  const index = bankWordChoices(bank).findIndex((choice) =>
+    choice.word === word
+  );
+  assert(index >= 0, `词库里没有 ${word}`);
+  return index + 1;
+}
+
+/** 全部挖空的重复答案 cloze：hablo / hablo / comes */
+function duplicateClozeDefinition(): JsonObject {
+  return {
+    __origin__: "cloze",
+    __hint__: "",
+    text: "hablo/hablo/comes/",
+    delimiter: "/",
+    min_denominator: 1,
+  };
+}
+
+/** 两个空、词库计数 ha=1 / ho=2（测试"已用完"提示） */
+function unevenClozeDefinition(): JsonObject {
+  return {
+    __origin__: "cloze",
+    __hint__: "",
+    text: "ha/ho/ho/",
+    delimiter: "/",
+    min_denominator: 1,
+  };
+}
+
 /** 手写一份通用（非 legacy）IR 实例，用来验证前端不针对具体题型写死 */
 function customInstance(
   view: ViewNode,
@@ -241,6 +299,7 @@ function customInstance(
 ): PuzzleInstance {
   return {
     irVersion: PUZZLE_IR_VERSION,
+    materializerVersion: PUZZLE_MATERIALIZER_VERSION,
     id: "custom:0:0",
     kind: "custom",
     seed: "seed-custom",
@@ -346,6 +405,122 @@ Deno.test("TUI cloze：空输入提交直接判错 rating=2，不崩溃", async 
   assertEquals(result.outcome.rating, 2);
   assertStringIncludes(terminal.text, "✗ 错误");
   assertStringIncludes(terminal.text, "rating: 2");
+});
+
+Deno.test("TUI 词库：多空点选（含重复答案）可完成，渲染词库与占用量", async () => {
+  const instance = materializeLegacy(duplicateClozeDefinition(), "FillBlank");
+  const cloze = findCloze(instance.view);
+  assert(cloze.bank !== undefined);
+  assertEquals(cloze.bank.length, 3);
+  const hablo = String(bankDigit(instance, "hablo"));
+  const comes = String(bankDigit(instance, "comes"));
+  // hablo 在词库里有 2 份：同一个值选两次应该分别填入两个空位。
+  const terminal = new FakeTerminal([
+    ...charKeys(hablo),
+    ...charKeys(hablo),
+    ...charKeys(comes),
+    ENTER,
+    ENTER,
+  ]);
+
+  const result = await runPuzzleTui(instance, { terminal });
+
+  assertEquals(result.aborted, false);
+  assertEquals(result.interaction, {
+    mode: "auto",
+    values: { "blank-0": "hablo", "blank-1": "hablo", "blank-2": "comes" },
+  });
+  assertEquals(result.outcome.correct, true);
+  assertEquals(result.outcome.rating, 4);
+  assertStringIncludes(terminal.text, "词库");
+  assertStringIncludes(terminal.text, "hablo×2");
+  assertStringIncludes(terminal.text, "1–9 选词");
+  assertStringIncludes(terminal.text, "正确答案 hablo");
+});
+
+Deno.test("TUI 词库：Backspace 撤回最后空位后可以换词完成", async () => {
+  const instance = materializeLegacy(duplicateClozeDefinition(), "FillBlank");
+  const hablo = String(bankDigit(instance, "hablo"));
+  const comes = String(bankDigit(instance, "comes"));
+  // hablo → 第 1 空；comes → 第 2 空；Backspace 撤回 comes；再选 hablo/comes。
+  const terminal = new FakeTerminal([
+    ...charKeys(hablo),
+    ...charKeys(comes),
+    BACKSPACE,
+    ...charKeys(hablo),
+    ...charKeys(comes),
+    ENTER,
+    ENTER,
+  ]);
+
+  const result = await runPuzzleTui(instance, { terminal });
+
+  assertEquals(result.interaction, {
+    mode: "auto",
+    values: { "blank-0": "hablo", "blank-1": "hablo", "blank-2": "comes" },
+  });
+  assertEquals(result.outcome.correct, true);
+});
+
+Deno.test("TUI 词库：值用完时给提示，不占用其他词", async () => {
+  const instance = materializeLegacy(unevenClozeDefinition(), "FillBlank");
+  const ha = String(bankDigit(instance, "ha"));
+  const ho = String(bankDigit(instance, "ho"));
+  const terminal = new FakeTerminal([
+    ...charKeys(ha),
+    ...charKeys(ha), // ha 只有 1 份 → 提示已用完
+    ...charKeys(ho),
+    ...charKeys(ho),
+    ENTER,
+    ENTER,
+  ]);
+
+  const result = await runPuzzleTui(instance, { terminal });
+
+  assertStringIncludes(terminal.text, "在词库里已用完");
+  assertEquals(result.interaction, {
+    mode: "auto",
+    values: { "blank-0": "ha", "blank-1": "ho", "blank-2": "ho" },
+  });
+  assertEquals(result.outcome.correct, true);
+});
+
+Deno.test("TUI 单空 cloze：不生成 bank，回退文本输入（不渲染词库）", async () => {
+  const instance = materializeLegacy(clozeDefinition(), "FillBlank");
+  assertEquals(findCloze(instance.view).bank, undefined);
+  assertEquals(
+    collectViewComponents(instance.view).map((component) => component.kind),
+    ["blank"],
+  );
+  const { answer } = firstExpected(instance);
+  const terminal = new FakeTerminal([...charKeys(answer), ENTER, ENTER]);
+  const result = await runPuzzleTui(instance, { terminal });
+  assertEquals(result.outcome.correct, true);
+  assert(!terminal.text.includes("词库"), "单空题不应出现词库行");
+});
+
+Deno.test("TUI 单空旧 IR 带 bank：防御性回退文本输入（不点选）", async () => {
+  // materializerVersion 1 的旧题面可能单空也带 bank；前端不能把唯一候选
+  // 当成点选词库，否则等于直接显示答案。
+  const view: ViewNode = {
+    type: "cloze",
+    tokens: [{ type: "blank", id: "b1" }],
+    bank: ["答案"],
+  };
+  const instance = customInstance(view, {
+    mode: "auto",
+    expected: { b1: "答案" },
+    normalize: ["trim"],
+    rating: { correct: 4, wrong: 2 },
+  });
+  assertEquals(
+    collectViewComponents(instance.view).map((component) => component.kind),
+    ["blank"],
+  );
+  const terminal = new FakeTerminal([...charKeys("答案"), ENTER, ENTER]);
+  const result = await runPuzzleTui(instance, { terminal });
+  assertEquals(result.outcome.correct, true);
+  assert(!terminal.text.includes("词库"), "单空旧 IR 不应渲染词库");
 });
 
 Deno.test("TUI mcq：数字选择 + Tab 换焦点后全部答对，rating=4", async () => {
