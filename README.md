@@ -203,6 +203,7 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
   等于直接给答案；TUI/Web 参考前端尚未渲染 bank，只有 KiriMemo 实现了点选填空。
   产品语义与跨端 conformance 仍待收口。
 - FSRS 使用 `npm:ts-fsrs@4` 默认参数，和经典 `py-fsrs` 的短期间隔/`fsrs_step`
-  语义有差异； SM-15M 的跨卡共享统计改为单卡 algodata 序列化；NSP-0 按旧 TS
+  语义有差异；属性测试实测 `maximum_interval=36500` 封顶附近间隔可达 36500~36502
+  （due 仍严格单调）； SM-15M 的跨卡共享统计改为单卡 algodata 序列化；NSP-0 按旧 TS
   约定维护 `real_rept`。
 - `infra/` 是早期工具，独立于学习主线；`arm/` 已移除。
