@@ -72,9 +72,9 @@
 
 ## 1. 工作区布局与生成产物
 
-工作区根目录（本机）：
+工作区根目录（路径因机器而异，脚本均以工作区根为基准）：
 
-    /home/pluv/Documents/开发/个人项目/HeurAMS/
+    <workspace root>/
       heurams-core/      本仓库：v3 内核（Deno/TS）+ TUI/Web 参考前端 + 桥
       KiriMemo/   Flutter 客户端（独立 git 仓库）
       design/ site/ tex/ apricot/   与本次交接无关的其它工作区

@@ -19,13 +19,14 @@
 
 ## 重新生成
 
-需要 node/npx 与 Chromium。示例使用本机 /usr/bin/chromium：
+需要 node/npx 与 Chromium（用 `command -v chromium` 找到本机路径，替换下面的占位符）：
 
     cd /tmp && mkdir -p mmd-render && cd mmd-render
     cat > puppeteer.json <<'JSON'
-    {"executablePath":"/usr/bin/chromium","args":["--no-sandbox","--disable-setuid-sandbox","--disable-dev-shm-usage"]}
+    {"executablePath":"<chromium 可执行文件路径>","args":["--no-sandbox","--disable-setuid-sandbox","--disable-dev-shm-usage"]}
     JSON
     export PUPPETEER_SKIP_DOWNLOAD=1 PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=1
-    D=/home/pluv/Documents/开发/个人项目/HeurAMS/heurams-core/docs/diagrams
+    # 用工作区根的绝对路径替换 <workspace>；或在本目录内直接 cd 后使用相对路径
+    D="<workspace>/heurams-core/docs/diagrams"
     npx -y @mermaid-js/mermaid-cli@11 -p puppeteer.json -i "$D/store-overview.mmd" -o "$D/store-overview.png" -b white -w 2200
     npx -y @mermaid-js/mermaid-cli@11 -p puppeteer.json -i "$D/store-blob.mmd"     -o "$D/store-blob.png"     -b white -w 1900
