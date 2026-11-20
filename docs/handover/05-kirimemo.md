@@ -1,5 +1,8 @@
 # KiriMemo（Flutter 移动端）深读交接报告
 
+
+> ⚠️ 历史快照（2026-11-14 前后）：本文的 HEAD/测试数/行为可能已变化；当前状态以 README、HANDOVER 顶部与 tools/features.toml 为准。
+
 > 读者：接手 HeurAMS 项目的 Lead / 后续开发者
 > 范围：`KiriMemo/` 全部 Dart 代码、`test/`、`docs/CORE_INTEGRATION.md`、`tool/sync_core.sh`、`pubspec.yaml`、`README.md`、`assets/core/` 资产边界
 > 只读阅读，未修改任何源码/测试；本文件是唯一写入。

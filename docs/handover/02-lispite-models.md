@@ -1,5 +1,8 @@
 # 02 · Lispite + Models 深读与接手报告
 
+
+> ⚠️ 历史快照（2026-11-14 前后）：本文的 HEAD/测试数/行为可能已变化；当前状态以 README、HANDOVER 顶部与 tools/features.toml 为准。
+
 > 范围：`src/heurams/lispite/`（解释器 / budget / REPL / 行编辑）与
 > `src/heurams/models/`（particles 内容展开、algorithms 四种算法 + registry）。
 > 基线：git HEAD `4ae4d87`（"cloze 词库只保留答案并暴露阶段进度"）；工作区读取时 `git status --short` 为空。
