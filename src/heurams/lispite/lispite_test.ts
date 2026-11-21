@@ -67,19 +67,28 @@ Deno.test("读取器: 嵌套表与引用语法糖", () => {
   assert(Array.isArray(tokenize("(a)")));
 });
 
-Deno.test("读取器: 语法错误携带位置", () => {
+Deno.test("读取器: 语法错误携带位置与结构化 code", () => {
   const missing = assertThrows(() => parse("(1 2"), LispiteSyntaxError);
   assertEquals(missing.line, 1);
   assertEquals(missing.column, 1);
+  assertEquals(missing.code, "unexpected-eof");
 
   const extra = assertThrows(() => parse("1)"), LispiteSyntaxError);
   assertEquals(extra.column, 2);
+  assertEquals(extra.code, "unexpected-close");
 
   const unterminated = assertThrows(() => parse('"abc'), LispiteSyntaxError);
   assertEquals(unterminated.column, 1);
+  assertEquals(unterminated.code, "unterminated-string");
 
-  assertThrows(() => parse(""), LispiteSyntaxError);
-  assertThrows(() => parse("1 2"), LispiteSyntaxError);
+  const empty = assertThrows(() => parse(""), LispiteSyntaxError);
+  assertEquals(empty.code, "empty-source");
+
+  const multiple = assertThrows(() => parse("1 2"), LispiteSyntaxError);
+  assertEquals(multiple.code, "multiple-expressions");
+
+  const invalidEscape = assertThrows(() => parse('"\\q"'), LispiteSyntaxError);
+  assertEquals(invalidEscape.code, "invalid-escape");
 });
 
 Deno.test("算术与数值过程", () => {
@@ -179,6 +188,24 @@ Deno.test("闭包与剩余参数", () => {
   );
 });
 
+Deno.test("参数列表格式: 重名 / 点号后多余符号等被拒", () => {
+  // 普通参数重名
+  assertThrows(() => lisp("(lambda (a a) a)"), LispiteError);
+  // 剩余参数与前面的参数重名 (旧实现静默接受, rest 会覆盖同名参数)
+  assertThrows(() => lisp("(lambda (a . a) a)"), LispiteError);
+  assertThrows(() => lisp("(define (f a . a) a) f"), LispiteError);
+  // 点号后缺符号 / 多于一个符号 / 不是符号
+  assertThrows(() => lisp("(lambda (a .) a)"), LispiteError);
+  assertThrows(() => lisp("(lambda (a . b c) a)"), LispiteError);
+  assertThrows(() => lisp("(lambda (a . 1) a)"), LispiteError);
+  // 合法形态: 零定参 + 剩余参数 / 普通参数 + 剩余参数
+  assertEquals(render("(define (sum . xs) (reduce + 0 xs)) (sum 1 2 3)"), "6");
+  assertEquals(
+    render("((lambda (a . rest) (list a rest)) 1 2 3)"),
+    "(1 (2 3))",
+  );
+});
+
 Deno.test("递归与尾调用优化", () => {
   assertEquals(
     lisp(`
@@ -254,6 +281,37 @@ Deno.test("字符串过程", () => {
   assertEquals(lisp("(number->string 12)"), "12");
   assertThrows(() => lisp('(string-append "a" 1)'), LispiteError);
   assertThrows(() => lisp('(substring "abc" 2 1)'), LispiteError);
+});
+
+Deno.test("字符串: 统一按 Unicode code point 计数 / 截取 / 拆分", () => {
+  // astral 字符 (emoji / 音乐符号 U+1D11E) 在 UTF-16 里占 2 个 code unit,
+  // 但按 code point 只算 1 个
+  assertEquals(lisp('(string-length "abc")'), 3);
+  assertEquals(lisp('(string-length "🎉")'), 1);
+  assertEquals(lisp('(string-length "a🎉b")'), 3);
+  assertEquals(lisp('(string-length "𝄞")'), 1);
+
+  // substring 索引按 code point: 不会截出半个代理对
+  assertEquals(lisp('(substring "a🎉b" 1 2)'), "🎉");
+  assertEquals(lisp('(substring "🎉🎉" 1)'), "🎉");
+  assertEquals(lisp('(substring "𝄞x" 0 1)'), "𝄞");
+  // 错误消息里的长度也按 code point 报告
+  const error = assertThrows(
+    () => lisp('(substring "🎉" 0 2)'),
+    LispiteError,
+  );
+  assert(error.message.includes("code point"));
+  assert(error.message.includes("长度 1"));
+
+  // 空分隔符按 code point 拆分: astral 字符整体保留
+  assertEquals(render('(string-split "a🎉b" "")'), '("a" "🎉" "b")');
+  assertEquals(render('(string-split "🎉" "")'), '("🎉")');
+  assertEquals(render('(string-split "𝄞𝄞" "")'), '("𝄞" "𝄞")');
+
+  // 大小写映射可能改变 code point 数: ß → SS (文档化的 size 变化)
+  assertEquals(lisp('(string-upcase "ß")'), "SS");
+  assertEquals(lisp('(string-length (string-upcase "ß"))'), 2);
+  assertEquals(lisp('(string-downcase "ẞ")'), "ß");
 });
 
 Deno.test("字典过程与 HeurAMS 数据互操作", () => {
@@ -360,11 +418,17 @@ Deno.test("解释器实例与宿主调用", () => {
   assertThrows(() => lispite.apply(1, []), LispiteError);
 });
 
-Deno.test("Lispite.reset: 清空用户定义/改写，重新安装内置过程并保留构造绑定", () => {
+Deno.test("Lispite.reset: 清空用户定义，重新安装只读内置过程并保留构造绑定", () => {
   const lispite = new Lispite({ payload: { content: "abc" } });
 
   assertEquals(lispite.run("(define helper 41) helper"), 41);
-  lispite.run("(set! car 1)");
+  // 内建是只读绑定: set! 被拒, 不会像旧实现那样改写 car
+  const rejected = assertThrows(
+    () => lispite.run("(set! car 1)"),
+    LispiteError,
+  );
+  assert(rejected.message.includes("只读"));
+  assertEquals(lispite.run("(car (list 1 2))"), 1);
   lispite.define("host-value", 7);
 
   lispite.reset();
@@ -372,12 +436,69 @@ Deno.test("Lispite.reset: 清空用户定义/改写，重新安装内置过程�
   // 用户 define / 宿主 define 都消失
   assertThrows(() => lispite.run("helper"), LispiteError);
   assertThrows(() => lispite.run("host-value"), LispiteError);
-  // 被 set! 改写的内置过程恢复；构造时的宿主绑定重新安装
+  // 内置过程仍可用；构造时的宿主绑定重新安装
   assertEquals(lispite.run("(car (list 1 2))"), 1);
   assertEquals(lispite.run('(get payload "content")'), "abc");
 
   // 重置后仍可正常使用并再次定义
   assertEquals(lispite.run("(define again 1) (+ again 1)"), 2);
+});
+
+Deno.test("只读绑定: set! / 同作用域 define 不能改写内置, 局部作用域可遮蔽", () => {
+  const lispite = new Lispite();
+
+  const setCar = assertThrows(() => lispite.run("(set! car 1)"), LispiteError);
+  assert(setCar.message.includes("只读绑定"));
+  const setPi = assertThrows(() => lispite.run("(set! pi 3)"), LispiteError);
+  assert(setPi.message.includes("只读绑定"));
+  // 同作用域 define 覆盖内置同样被拒 (否则等于变相改写内建)
+  assertThrows(() => lispite.run("(define car 1)"), LispiteError);
+  assertThrows(() => lispite.run("(define true #f)"), LispiteError);
+
+  // 内置过程 / 常量保持原值
+  assertEquals(lispite.run("(car (list 1 2))"), 1);
+  assertEquals(lispite.run("(procedure? car)"), true);
+  assertEquals(lispite.run("pi"), Math.PI);
+  assertEquals(lispite.run("true"), true);
+
+  // let / 闭包参数 / 过程体内的 define 在子作用域局部遮蔽, 允许
+  assertEquals(lispite.run("(let ((car 42)) car)"), 42);
+  assertEquals(lispite.run("((lambda (car) car) 7)"), 7);
+  assertEquals(lispite.run("((lambda () (define car 9) car))"), 9);
+  // 局部遮蔽不污染外层
+  assertEquals(lispite.run("(procedure? car)"), true);
+});
+
+Deno.test("runIsolated: 一次性环境, define/set! 不泄漏也不改持久环境", () => {
+  const lispite = new Lispite({ host: 1 });
+  // 构造时的宿主绑定 + 本次 bindings 在一次性环境里可见 (本次优先)
+  assertEquals(lispite.runIsolated("(+ host extra)", { extra: 2 }), 3);
+  assertEquals(lispite.runIsolated("host"), 1);
+
+  assertEquals(
+    lispite.runIsolated("(begin (define leaked 41) (set! leaked 42) leaked)"),
+    42,
+  );
+  // 下一次一次性环境看不到上一次的 define
+  assertThrows(() => lispite.runIsolated("leaked"), LispiteError);
+  // 持久环境也完全没有被写入
+  assertThrows(() => lispite.run("leaked"), LispiteError);
+
+  // 持久环境的 define 不会进入一次性环境 (隔离是双向的)
+  lispite.define("persistent", 5);
+  assertEquals(lispite.run("persistent"), 5);
+  assertThrows(() => lispite.runIsolated("persistent"), LispiteError);
+
+  // 一次性环境里的内置过程仍是只读的, 且拒绝后不影响后续求值
+  const rejected = assertThrows(
+    () => lispite.runIsolated("(set! car 1)"),
+    LispiteError,
+  );
+  assert(rejected.message.includes("只读绑定"));
+  assertEquals(lispite.runIsolated("(car (list 1 2))"), 1);
+
+  // 与 run 一样: 空源码返回空表
+  assertEquals(formatValue(lispite.runIsolated("")), "()");
 });
 
 Deno.test("渲染与真假判定", () => {

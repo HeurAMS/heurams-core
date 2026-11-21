@@ -60,6 +60,30 @@
 | 跨仓默认配置               | 算法 NSP-0、scheduledNew 35、cloze.min_denominator " 2"、mcq.max_riddles_num "2"                                                       |
 | 版本与协议                 | 内核展示版本 0.1.0；桥协议 protocolVersion = 1                                                                                         |
 
+### 0.1 2026-11-20 增补：宿主生成内容的 sealRepo（协议 v2）
+
+背景：KiriMemo 的「日记」功能需要把用户每天写的条目变成一个**预置单元集**
+（每条日记 = 一个 payload unit，自评 0–5 由内核算法做 SRS），但内容由宿主动态
+生成，客户端又不能复制 contentHash 的规范化编码 + SHA-256 算法。
+
+内核新增（向后兼容，但客户端强依赖新方法，故协议升版）：
+
+- `repo/snapshot.ts`：拆出 `assertRepoContent`（只校验内容，不含 algodata /
+  contentHash）与 `sealRepoContentText(text)`（解码 → 校验 → 盖指纹）；
+- `bridge`：新方法 `sealRepo(repoContentJson)` → `{snapshot, contentHash}`，
+  输入只认 formatVersion / manifest / typedef / schedule / payload / puzzles /
+  可选 materials，algodata 与 contentHash 一律忽略（algodata 是用户状态，
+  不属于内容；指纹由内核重算）；
+- `protocolVersion` 1 → 2（KiriMemo 启动时强校验相等，旧外部内核脚本快速失败）。
+
+边界：sealRepo 不是新的内容来源或调度能力——内核仍只认识 Repo v2 内容包；
+它只是把「宿主生成内容」的校验/指纹职责收回内核，日记的 SRS 状态仍走
+createSession(algodataJson) / snapshot 的既有契约。
+
+本日门禁：core `deno task check/lint/fmt:check` 通过，`deno task test` =
+706 passed / 0 failed；新增 repo 与 bridge 的 sealRepo 用例（含「日记形状内容
+→ createSession → 自评 → algodata 回写」端到端断言）。
+
 两个仓库的 git 状态需要注意：
 
 - heurams-core 没有配置任何 git remote，没有上游分支；历史只在本地。
@@ -67,6 +91,31 @@
   origin/main 37 个提交（origin 停在 1a48833 的 AGPL
   许可提交，之后的内核集成与全部 UI
   工作都未推送）。交接后若换机器，务必先推送或备份，否则会丢掉全部近期工作。
+
+### 0.2 2026-11-21 增补：Lispite 沙箱 v2 + 字符串 code point 语义
+
+- **沙箱 v2**：新增 `Lispite.runIsolated(source, bindings?)`（一次性全局环境）；
+  `createLispiteExpander` 每次模板求值都在一次性环境里执行，模板间 `define` /
+  `set!` 不泄漏、也看不到宿主持久绑定。`Environment` 支持只读绑定，
+  `installBuiltins` 安装的内建/常量只读：`set!` 与同作用域 `define` 改写会抛
+  `LispiteError`；`let` / 闭包参数 / 函数体内的 `define` 仍可局部遮蔽。
+- **预算**：`withBudget` 改栈式（嵌套求值同时计入并检查所有外层帧）；新增
+  `bytes` 分配估算上限与 `chargeBytes`，默认 `{ steps: 1_000_000, ms: 10_000,
+  bytes: 64 MiB }`（expander 4 MiB / Lisp 谜题 8 MiB）；13 类大分配内建按输出
+  规模计费，超限抛 `LispiteBudgetError(kind: "bytes")`。
+- **诊断**：`LispiteSyntaxError.code` 结构化错误码（unexpected-eof /
+  unterminated-string / unexpected-close / empty-source / multiple-expressions /
+  invalid-escape），REPL 续行/空输入只看 code；`parseParameters` 拒绝 rest 重名、
+  `(a .)`、`(a . b c)` 等非法参数表。
+- **字符串**：`string-length` / `substring` 统一按 Unicode code point；
+  `string-split ""` 按 code point 拆分；大小写映射可能改变 code point 数量
+  （`string-upcase "ß"` → `"SS"`），已在 `lispite/README.md` 文档化。
+- 门禁：core `deno task test` = **723 passed / 0 failed**；check / lint / fmt:check
+  通过；bridge 重建后 `repo sync-core` 与 `doctor` 资产一致（heurams-core.js 见
+  `KiriMemo/docs/HANDOVER.md` 的 sha256 段）；KiriMemo `flutter test` =
+  **1210 passed / 20 skipped**（同日完成的 ISS-004 架构重构：CoreController
+  3300→622 行 + 全量页面 VM，新增 28 个 VM 单测/2 个服务单测，见
+  `KiriMemo/docs/ARCHITECTURE.md`）。
 
 ---
 
@@ -740,6 +789,10 @@ PuzzleError（materialize.ts:108-120）。已复现：routes.quick_review=[["Mis
 chargeStep
 或结果长度上限，或增加内建调用预算。注意这两项都涉及性能与语义，需要与内容模板兼容性一起评估。
 
+> 2026-11-21 复核：本节两项均已收口并升级为沙箱 v2 —— expander 改用
+> `Lispite.runIsolated()` 一次性环境、内建绑定只读；预算改栈式并增加 bytes /
+> 墙钟硬上限。详见 §0.2 与 `src/heurams/lispite/README.md`。
+
 ### 5.8 P1：KiriMemo 侧已确认的 UX/数据问题
 
 - 无 bank 的 cloze 会在输入第一个字符时自动提交：_autoSubmitEnabled 只把
@@ -1092,8 +1145,8 @@ core_session.dart / core_controller.dart）→ 必要时升 protocolVersion。
 | §5.3 P1 OPFS source 丢 puzzles             | source 布局读写 `puzzles/*.lisp`（`values()` 枚举、按名排序；缺目录/无枚举能力按空）；路径常量收口到 paths.ts                                                                                                                                         | opfs +3（puzzles 往返、contentHash 覆盖 puzzles、无目录兼容）                               | repo/opfs_store.ts、repo/paths.ts、deno_store.ts                                                              |
 | §5.4 P1 指纹重复重算                       | bridge 的 plan/overview 注入 algodata 后改用 `verifyContentHash:false`（与 createSession 一致）                                                                                                                                                       | bridge +1（坏指纹快照 + algodata 注入仍可 plan/overview）                                   | bridge/main.ts                                                                                                |
 | §5.6 P1 machine 兜底 Recognition 崩溃      | `#advance` 改循环：展开计划为空时跳过该原子（forward 不评分），继续找下一个原子/阶段；全部跳过则正常 finalize                                                                                                                                         | machine +7（单原子空计划、跳过后续跑、快照往返、新进度字段、fromSnapshot 校验、旧快照兼容） | machine/machine.ts                                                                                            |
-| §5.7 P1 lispite expander 状态泄漏          | `Lispite.reset()` 重建全局环境并重装内置过程；expander 每次求值前 reset 再绑 payload/nucleon/default                                                                                                                                                  | expander +2、lispite +1、budget +3                                                          | lispite/index.ts、models/particles/lispite_expander.ts                                                        |
-| §5.7 P1 步数预算可被内建过程绕过           | range/map/filter/reduce/for-each/append/reverse/member?/string-split/string-join/string-replace/keys/values 按元素数 chargeStep                                                                                                                       | budget_test.ts（range 2e6 在 50 步预算下报错等）                                            | lispite/builtins.ts                                                                                           |
+| §5.7 P1 lispite expander 状态泄漏          | `Lispite.reset()` 重建全局环境并重装内置过程；expander 每次求值前 reset 再绑 payload/nucleon/default（2026-11-21 升级为 `runIsolated()` 一次性环境 + 只读内建，见 §0.2）                                                                                  | expander +2、lispite +1、budget +3                                                          | lispite/index.ts、models/particles/lispite_expander.ts                                                        |
+| §5.7 P1 步数预算可被内建过程绕过           | range/map/filter/reduce/for-each/append/reverse/member?/string-split/string-join/string-replace/keys/values 按元素数 chargeStep（2026-11-21 升级为栈式预算 + bytes 上限，见 §0.2）                                                                                                                       | budget_test.ts（range 2e6 在 50 步预算下报错等）                                            | lispite/builtins.ts                                                                                           |
 | §5.9（部分）IR 枚举不校验、TUI 非法 ANSI   | `assertViewNode` 收紧 role/level/gap/wrap/size/open/tone/multiple/width/maxLength 等校验（带路径）；TUI 未知 role 降级 plain、未知样式不输出 `ESC[undefinedm`                                                                                         | ir_test.ts +3、tui +1                                                                       | puzzles/ir.ts、puzzles/tui/render.ts                                                                          |
 | §5.9（部分）fromSnapshot 静默忽略 options  | contentHash/seed 与快照不一致 → MachineError；旧快照缺字段时采用 options 值                                                                                                                                                                           | machine +2（见上）                                                                          | machine/machine.ts                                                                                            |
 | §5.10 R1 demo 配置丢 scheduledNew=5        | 新增 `parseLearningConfigWithBase` / `loadLearningConfigFile({ base })`；demo 以 DEFAULT_DEMO_CONFIG 为缺省，puzzleDefaults 深合并                                                                                                                    | demo_config_test.ts +5、config/deno +1                                                      | config/parse.ts、config/deno.ts、repo/demo_config.ts                                                          |

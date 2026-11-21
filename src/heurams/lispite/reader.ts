@@ -174,6 +174,7 @@ export function tokenize(source: string): Token[] {
                 `无法识别的转义字符: \\${escaped}`,
                 line,
                 column,
+                "invalid-escape",
               );
           }
           continue;
@@ -185,6 +186,7 @@ export function tokenize(source: string): Token[] {
           "字符串缺少闭合引号",
           startLine,
           startColumn,
+          "unterminated-string",
         );
       }
       tokens.push({
@@ -238,6 +240,7 @@ export function parseProgram(source: string): LispiteValue[] {
               "缺少右括号",
               token.line,
               token.column,
+              "unexpected-eof",
             );
           }
           if (tokens[index].type === "close") {
@@ -248,7 +251,12 @@ export function parseProgram(source: string): LispiteValue[] {
         }
       }
       case "close":
-        throw new LispiteSyntaxError("多余的右括号", token.line, token.column);
+        throw new LispiteSyntaxError(
+          "多余的右括号",
+          token.line,
+          token.column,
+          "unexpected-close",
+        );
       case "quote":
         return [new LispiteSymbol("quote"), readForm()];
       case "quasiquote":
@@ -281,13 +289,19 @@ export function parseProgram(source: string): LispiteValue[] {
 export function parse(source: string): LispiteValue {
   const forms = parseProgram(source);
   if (forms.length === 0) {
-    throw new LispiteSyntaxError("源码为空, 没有可解析的表达式", 1, 1);
+    throw new LispiteSyntaxError(
+      "源码为空, 没有可解析的表达式",
+      1,
+      1,
+      "empty-source",
+    );
   }
   if (forms.length > 1) {
     throw new LispiteSyntaxError(
       `期望单个表达式, 收到 ${forms.length} 个`,
       1,
       1,
+      "multiple-expressions",
     );
   }
   return forms[0];

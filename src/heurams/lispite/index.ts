@@ -14,6 +14,11 @@
  * `unless` `define` `set!` `lambda` `let` `let*` `begin` `and` `or`, 其中尾位置
  * 表达式享有尾调用优化, 自递归/互递归不会耗尽调用栈.
  *
+ * 沙箱 (v2): 求值不可信源码 (外部内容包的 `lisp:` 模板等) 一律用
+ * {@link Lispite.runIsolated} 在一次性环境里执行; 内建过程 / 常量是只读绑定,
+ * `set!` 与同作用域 `define` 都不能改写它们 (局部作用域可以遮蔽). REPL / 宿主
+ * 自己的 `run` / `define` 仍在持久环境里, 语义不变.
+ *
  * ```ts
  * import { Lispite } from "./index.ts";
  *
@@ -34,7 +39,11 @@ import { parse, parseProgram } from "./reader.ts";
 import { type LispiteValue, NIL } from "./values.ts";
 
 export { Environment } from "./environment.ts";
-export { LispiteError, LispiteSyntaxError } from "./errors.ts";
+export {
+  LispiteError,
+  LispiteSyntaxError,
+  type LispiteSyntaxErrorCode,
+} from "./errors.ts";
 export { createNativeProcedure } from "./builtins.ts";
 export {
   parse,
@@ -171,7 +180,9 @@ export class Lispite {
   }
 
   /**
-   * 解析并依次求值源码中的全部表达式
+   * 解析并依次求值源码中的全部表达式 (持久全局环境)
+   *
+   * 结果里的 `define` / `set!` 会留在实例的全局环境里, 后续 `run` 可见 (REPL 语义).
    *
    * @param source 源码文本
    * @returns 最后一个表达式的值, 源码为空时返回空表
@@ -180,6 +191,41 @@ export class Lispite {
     const forms = parseProgram(source);
     if (forms.length === 0) return NIL;
     return this.evaluateBody(forms);
+  }
+
+  /**
+   * 在一次性环境里求值源码 (沙箱 v2, 用于不可信内容)
+   *
+   * 每次调用新建独立全局环境: 内置过程与常量 + 构造时的宿主绑定 + 本次
+   * `bindings` (同名时本次覆盖构造绑定), 求值结束即丢弃. **不读写**实例的持久
+   * 全局环境: 源码里的 `define` / `set!` 不会泄漏到下一次求值, 也看不到宿主在
+   * 持久环境里后加的绑定; 内建过程 / 常量仍是只读绑定 (改写会抛
+   * {@link LispiteError}).
+   *
+   * 预算由调用方用 `withBudget` 包住本次调用 (含解析与求值).
+   *
+   * @param source 源码文本
+   * @param bindings 本次求值的宿主绑定 (如 payload / nucleon / default)
+   * @returns 最后一个表达式的值, 源码为空时返回空表
+   *
+   * @example
+   * ```ts
+   * const lispite = new Lispite();
+   * lispite.runIsolated('(begin (define x 1) (+ x 1))', { payload }); // 2
+   * lispite.run("x"); // 抛 LispiteError: 未绑定的变量 (isolated 环境已丢弃)
+   * ```
+   */
+  runIsolated(
+    source: string,
+    bindings: Record<string, LispiteValue> = {},
+  ): LispiteValue {
+    const environment = createGlobalEnvironment({
+      ...this.#initialBindings,
+      ...bindings,
+    });
+    const forms = parseProgram(source);
+    if (forms.length === 0) return NIL;
+    return evaluateForms(forms, environment);
   }
 
   /**

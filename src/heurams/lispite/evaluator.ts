@@ -10,7 +10,9 @@
  * 不会耗尽 JS 调用栈.
  *
  * 执行预算: 求值主循环每走一步都会调用 `chargeStep()`, 宿主可借助 budget.ts 的
- * `withBudget` 给一次求值加上步数 / 时间上限, 避免尾递归死循环卡死进程.
+ * `withBudget` 给一次求值加上步数 / 墙钟 / 分配字节上限, 避免尾递归死循环卡死进程
+ * 或一次分配过多内存. 预算帧是栈式的, 嵌套求值 (宿主原语里再次求值) 同时计入并检查
+ * 所有外层预算.
  * @module
  */
 
@@ -202,7 +204,17 @@ function makeClosure(
   return { kind: "closure", name, params, restParam, body, env: environment };
 }
 
-/** 解析参数列表, 支持 `(a b . rest)` 形式的剩余参数 */
+/**
+ * 解析参数列表, 支持 `(a b . rest)` 形式的剩余参数
+ *
+ * 拒绝以下写法 (均为静默歧义或非法形态):
+ * - 普通参数重名: `(a a)`;
+ * - 剩余参数与前面的参数重名: `(a . a)` (旧实现静默接受, 参数值会被 rest 覆盖);
+ * - 点号后缺符号 / 多于一个符号: `(a .)` / `(a . b c)`;
+ * - 点号后不是符号: `(a . 1)`.
+ *
+ * `(define (f . rest) ...)` 这种"零定参 + 剩余参数"是合法写法, 继续支持.
+ */
 function parseParameters(
   forms: LispiteValue[],
 ): { params: string[]; restParam: string | null } {
@@ -219,13 +231,16 @@ function parseParameters(
           "参数列表格式错误: `.` 之后必须且只能跟随一个符号",
         );
       }
+      if (params.includes(rest.name)) {
+        throw new LispiteError(`参数名重复: ${rest.name}`);
+      }
       restParam = rest.name;
       break;
     }
     if (!isSymbol(form)) {
       throw new LispiteError(`参数名应为符号, 收到: ${formatValue(form)}`);
     }
-    if (params.includes(form.name) || form.name === restParam) {
+    if (params.includes(form.name)) {
       throw new LispiteError(`参数名重复: ${form.name}`);
     }
     params.push(form.name);

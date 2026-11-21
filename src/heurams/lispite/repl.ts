@@ -9,8 +9,9 @@
  * - 从管道读取时按行批量求值, 不打印提示符;
  * - `--load/-l <文件>` 在启动前载入文件 (可重复).
  *
- * 每次求值都包在 budget.ts 的执行预算里: Lispite 带尾调用优化, 没有预算的话
- * `(define (loop) (loop))` 会把 REPL 永远卡死.
+ * 每次求值都包在 budget.ts 的执行预算里 (步数 / 墙钟 / 分配字节): Lispite 带
+ * 尾调用优化, 没有预算的话 `(define (loop) (loop))` 会把 REPL 永远卡死; 一次分配
+ * 巨量内存的表达式也会被 bytes 预算拦住. 预算帧是栈式的, 重入求值同时计入外层.
  *
  * @example
  * ```sh
@@ -81,7 +82,7 @@ const COMMAND_HELP: readonly string[] = [
   "  :quit, :q             退出 (也可按 Ctrl-D)",
   "  :load <文件>          载入并依次求值文件 (需要 --allow-read)",
   "  :env [前缀]           列出全局绑定, 可按前缀过滤",
-  "  :budget [步数 [毫秒]] 查看或设置单次求值预算",
+  "  :budget [步数 [毫秒]] 查看或设置单次求值预算 (分配字节用默认值)",
   "  :reset                重置解释器, 清空用户定义",
   "其他输入按 Lispite 表达式求值; 括号 / 字符串未闭合时自动续行.",
   "行编辑: 左右键移动, 上下键翻历史, Home/End 或 Ctrl-A/E, Ctrl-U/K 删到行首/尾,",
@@ -94,7 +95,9 @@ export function formatReplError(error: unknown): string[] {
   if (error instanceof LispiteBudgetError) {
     return [
       `预算超限: ${error.message}`,
-      "可用 :budget <步数> [毫秒] 调整单次求值预算",
+      error.kind === "bytes"
+        ? "分配字节预算使用默认值; 可用 :budget <步数> [毫秒] 调整步数 / 时间上限"
+        : "可用 :budget <步数> [毫秒] 调整单次求值预算",
     ];
   }
   if (error instanceof LispiteSyntaxError) {
@@ -117,17 +120,29 @@ export function formatReplError(error: unknown): string[] {
   return [`内部错误: ${String(error)}`];
 }
 
-/** 输入是否还缺少右括号或闭合引号 (即需要继续读下一行) */
-function isIncompleteInput(error: unknown): boolean {
+/**
+ * 输入是否还需要继续读下一行 (缺少右括号 / 闭合引号)
+ *
+ * 依据 {@link LispiteSyntaxError.code} 而不是消息文本: 文案会变, 而且其它错误
+ * 的消息也可能恰好以"缺少右括号"开头.
+ *
+ * @param error 解析错误
+ * @returns 是否需要续行
+ */
+export function isIncompleteInput(error: unknown): boolean {
   if (!(error instanceof LispiteSyntaxError)) return false;
-  return error.message.startsWith("缺少右括号") ||
-    error.message.startsWith("字符串缺少闭合引号");
+  return error.code === "unexpected-eof" ||
+    error.code === "unterminated-string";
 }
 
-/** 输入是否只有空白 / 注释, 没有可求值的表达式 */
-function isEmptyInput(error: unknown): boolean {
-  return error instanceof LispiteSyntaxError &&
-    error.message.startsWith("源码为空");
+/**
+ * 输入是否只有空白 / 注释, 没有可求值的表达式
+ *
+ * @param error 解析错误
+ * @returns 是否为空输入
+ */
+export function isEmptyInput(error: unknown): boolean {
+  return error instanceof LispiteSyntaxError && error.code === "empty-source";
 }
 
 /** 把结果按行折行, 便于 `:env` 之类的长列表输出 */
@@ -167,6 +182,7 @@ export class ReplSession {
     this.#budget = {
       steps: options.budget?.steps ?? DEFAULT_BUDGET.steps,
       ms: options.budget?.ms ?? DEFAULT_BUDGET.ms,
+      bytes: options.budget?.bytes ?? DEFAULT_BUDGET.bytes,
     };
     validateBudget(this.#budget);
     this.#readFile = options.readFile ?? ((path) => Deno.readTextFile(path));
@@ -217,13 +233,15 @@ export class ReplSession {
    * @throws 参数不是正整数时抛出 RangeError
    */
   setBudget(steps?: number, ms?: number): string {
+    // 分配字节预算沿用构造时的配置 (REPL 不提供修改入口, 保持默认保守值)
     const next: ResolvedBudget = {
       steps: steps ?? this.#budget.steps,
       ms: ms ?? this.#budget.ms,
+      bytes: this.#budget.bytes,
     };
     validateBudget(next);
     this.#budget = next;
-    return `已设置单次求值预算: 步数 ${next.steps}, 时间 ${next.ms} ms`;
+    return `已设置单次求值预算: 步数 ${next.steps}, 时间 ${next.ms} ms, 分配 ${next.bytes} 字节`;
   }
 
   /**
@@ -393,8 +411,8 @@ export class ReplSession {
     }
     if (args.length === 0) {
       return okOutcome([
-        `单次求值预算: 步数 ${this.#budget.steps}, 时间 ${this.#budget.ms} ms`,
-        "用法: :budget [步数 [毫秒]]",
+        `单次求值预算: 步数 ${this.#budget.steps}, 时间 ${this.#budget.ms} ms, 分配 ${this.#budget.bytes} 字节`,
+        "用法: :budget [步数 [毫秒]] (分配字节预算固定为默认值)",
       ]);
     }
 
@@ -446,6 +464,7 @@ export const CLI_HELP: string = [
   "  -l, --load <文件>   启动前载入并求值文件, 可重复",
   "      --steps <n>     单次求值步数预算 (默认 1000000)",
   "      --time <ms>     单次求值墙钟预算, 毫秒 (默认 10000)",
+  `      分配字节预算固定为默认值 (${DEFAULT_BUDGET.bytes} 字节)`,
   "      --interactive   强制交互模式 (默认由 stdin 是否 TTY 决定)",
   "      --no-interactive 强制非交互模式",
   "  -q, --quiet         不打印启动横幅",

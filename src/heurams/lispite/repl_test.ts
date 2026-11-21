@@ -11,8 +11,12 @@ import {
   assertThrows,
 } from "@std/assert";
 
+import { DEFAULT_BUDGET } from "./budget.ts";
+import { LispiteSyntaxError } from "./errors.ts";
 import {
   CONTINUATION_PROMPT,
+  isEmptyInput,
+  isIncompleteInput,
   parseArgs,
   PRIMARY_PROMPT,
   type ReplOutcome,
@@ -176,17 +180,63 @@ Deno.test("REPL: :reset 清空用户定义并保留初始绑定", async () => {
   assertEquals((await session.submit("host")).output, ["7"]);
 });
 
-Deno.test("REPL: :budget 查看与设置", async () => {
+Deno.test("REPL: :budget 查看与设置（分配字节保持默认）", async () => {
   const session = new ReplSession({ budget: { steps: 5000, ms: 2000 } });
   assertStringIncludes(text(await session.submit(":budget")), "5000");
+  assertStringIncludes(
+    text(await session.submit(":budget")),
+    String(DEFAULT_BUDGET.bytes),
+  );
 
   const set = await session.submit(":budget 1234 567");
   assertEquals(set.status, "ok");
-  assertEquals(session.budget, { steps: 1234, ms: 567 });
+  assertEquals(session.budget, {
+    steps: 1234,
+    ms: 567,
+    bytes: DEFAULT_BUDGET.bytes,
+  });
 
   const invalid = await session.submit(":budget 0 100");
   assertEquals(invalid.status, "error");
   assertStringIncludes(text(invalid), "预算无效");
+});
+
+Deno.test("REPL: 续行 / 空输入判断依据结构化 code, 不依赖消息前缀", () => {
+  // 消息文本恰好以"缺少右括号"开头, 但 code 表示非续行错误: 不能被误判
+  const misleading = new LispiteSyntaxError(
+    "缺少右括号的测试消息",
+    1,
+    1,
+    "unexpected-close",
+  );
+  assertEquals(isIncompleteInput(misleading), false);
+  assertEquals(isEmptyInput(misleading), false);
+
+  // 真正的续行错误
+  assert(
+    isIncompleteInput(
+      new LispiteSyntaxError("缺少右括号", 1, 1, "unexpected-eof"),
+    ),
+  );
+  assert(
+    isIncompleteInput(
+      new LispiteSyntaxError("字符串缺少闭合引号", 1, 1, "unterminated-string"),
+    ),
+  );
+  // 空输入
+  assert(
+    isEmptyInput(new LispiteSyntaxError("源码为空", 1, 1, "empty-source")),
+  );
+  assertEquals(isIncompleteInput(new Error("缺少右括号")), false);
+});
+
+Deno.test("REPL: 非续行语法错误不会被当成续行", async () => {
+  const session = new ReplSession();
+  // 多余的右括号属于结构错误, 不能等待续行
+  const outcome = await session.submit("(+ 1 2))");
+  assertEquals(outcome.status, "error");
+  assertEquals(session.awaitingContinuation, false);
+  assertEquals((await session.submit("(+ 1 2)")).output, ["3"]);
 });
 
 Deno.test("REPL: 预算能刹住尾递归死循环, 且会话可继续使用", async () => {

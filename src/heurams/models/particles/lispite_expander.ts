@@ -14,12 +14,13 @@
  *
  * 设计要点：
  *
- * - 整个展开器复用一个 Lispite 实例以省掉重复构造，但**每次求值前调用
- *   `Lispite.reset()`** 重建全局环境（重新安装内置过程）再绑定三个环境变量。
- *   模板是外部内容包提供的不可信输入，只重绑三个变量不足以阻止
- *   `define` / `set!` 跨模板泄漏甚至改写内置过程（如 `(set! car 1)`）；
- * - 每次求值都套上 {@link withBudget}：Lispite 的尾调用优化让死循环合法存在，
- *   没有预算刹车会直接卡死宿主；
+ * - 整个展开器复用一个 Lispite 实例以省掉重复构造，但**每次求值都调用
+ *   `Lispite.runIsolated()` 新建一次性环境**（沙箱 v2）：模板是外部内容包提供的
+ *   不可信输入，`define` / `set!` 只影响本次求值，不会泄漏到下一个模板；内建
+ *   过程 / 常量是只读绑定，模板改写内建（如 `(set! car 1)`）会直接抛错；
+ * - 每次求值都套上 {@link withBudget}（步数 / 墙钟 / 分配字节）：Lispite 的
+ *   尾调用优化让死循环合法存在，没有预算刹车会直接卡死宿主；一次分配巨量内存的
+ *   模板也会被 bytes 预算拦住；
  * - 求值结果只做数据转换，**不再二次展开**，与旧 Evalizer 的单遍语义一致，
  *   也避免模板结果被当成新模板再次解释。
  *
@@ -51,10 +52,10 @@ import { ParticleError } from "./types.ts";
 /** 默认模板前缀：只有以它开头的字符串才会被当作 Lisp 模板 */
 const DEFAULT_TEMPLATE_PREFIX = "lisp:";
 
-/** 默认单次模板求值预算（步数 10 万 / 1 秒） */
+/** 默认单次模板求值预算（步数 10 万 / 1 秒 / 分配 4 MiB 估算） */
 export const DEFAULT_EXPANDER_BUDGET: Readonly<
   Required<LispiteBudgetOptions>
-> = Object.freeze({ steps: 100_000, ms: 1_000 });
+> = Object.freeze({ steps: 100_000, ms: 1_000, bytes: 4 * 1024 * 1024 });
 
 /** 错误消息里模板片段的最大长度 */
 const TEMPLATE_SNIPPET_LIMIT = 60;
@@ -70,8 +71,8 @@ export interface LispiteExpanderOptions {
 /**
  * 创建基于 Lispite 的内容展开器
  *
- * 展开器可以放心在多个 Nucleon 之间共享：每次模板求值前都会重置解释器全局
- * 环境并重新绑定三个变量，内部只保留一个 Lispite 实例与固定的前缀 / 预算配置。
+ * 展开器可以放心在多个 Nucleon 之间共享：每次模板求值都在一次性环境里进行
+ * （内置过程 + 本次三个变量），内部只保留一个 Lispite 实例与固定的前缀 / 预算配置。
  *
  * @param options 前缀与求值预算（均可省略）
  * @returns {@link ContentExpander} 端口实现
@@ -84,10 +85,12 @@ export function createLispiteExpander(
   const budget: ResolvedBudget = {
     steps: options.budget?.steps ?? DEFAULT_EXPANDER_BUDGET.steps,
     ms: options.budget?.ms ?? DEFAULT_EXPANDER_BUDGET.ms,
+    bytes: options.budget?.bytes ?? DEFAULT_EXPANDER_BUDGET.bytes,
   };
   validateBudget(budget);
 
-  // 复用一个解释器实例：求值本身是同步的，重绑环境即可安全切换上下文
+  // 复用一个解释器实例只是为了省构造；每次模板求值都走 runIsolated 新建一次性
+  // 环境，模板之间互不影响
   const lispite = new Lispite();
 
   return (value, environment) =>
@@ -140,13 +143,13 @@ function evaluateTemplate(
   budget: ResolvedBudget,
 ): JsonValue {
   const source = template.slice(prefix.length);
-  // 隔离模板副作用：重建全局环境（含内置过程）后再绑定本次的 payload/nucleon/default
-  lispite.reset();
-  bindEnvironment(lispite, environment);
+  // 沙箱 v2：一次性环境（内置过程 + 本次 payload/nucleon/default），求值结束即丢弃，
+  // 模板里的 define / set! 既不跨模板泄漏，也改不了内建过程
+  const bindings = templateBindings(environment);
 
   let result: LispiteValue;
   try {
-    result = withBudget(budget, () => lispite.run(source));
+    result = withBudget(budget, () => lispite.runIsolated(source, bindings));
   } catch (cause) {
     throw new ParticleError(
       `Lispite 模板求值失败 (模板: ${snippet(template)}): ${messageOf(cause)}`,
@@ -226,14 +229,15 @@ function unserializableError(template: string): ParticleError {
   );
 }
 
-/** 每次模板求值（reset 之后）重新绑定三个环境变量 */
-function bindEnvironment(
-  lispite: Lispite,
+/** 构造本次模板求值的宿主绑定（一次性环境用） */
+function templateBindings(
   environment: ExpansionEnvironment,
-): void {
-  lispite.define("payload", asLispiteValue(environment.payload));
-  lispite.define("nucleon", asLispiteValue(environment.nucleon));
-  lispite.define("default", asLispiteValue(environment.default));
+): Record<string, LispiteValue> {
+  return {
+    payload: asLispiteValue(environment.payload),
+    nucleon: asLispiteValue(environment.nucleon),
+    default: asLispiteValue(environment.default),
+  };
 }
 
 /**

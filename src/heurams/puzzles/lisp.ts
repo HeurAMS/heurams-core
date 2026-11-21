@@ -154,10 +154,10 @@ import {
   type ViewRole,
 } from "./ir.ts";
 
-/** 默认单次物化预算（步数 20 万 / 2 秒；谜题定义通常远小于此） */
+/** 默认单次物化预算（步数 20 万 / 2 秒 / 分配 8 MiB 估算；谜题定义通常远小于此） */
 export const DEFAULT_LISP_PUZZLE_BUDGET: Readonly<
   Required<LispiteBudgetOptions>
-> = Object.freeze({ steps: 200_000, ms: 2_000 });
+> = Object.freeze({ steps: 200_000, ms: 2_000, bytes: 8 * 1024 * 1024 });
 
 /** 物化上下文：宿主注入的数据、随机源与预算 */
 export interface LispPuzzleContext {
@@ -1700,6 +1700,7 @@ function resolveBudget(
   const budget: ResolvedBudget = {
     steps: options?.steps ?? DEFAULT_LISP_PUZZLE_BUDGET.steps,
     ms: options?.ms ?? DEFAULT_LISP_PUZZLE_BUDGET.ms,
+    bytes: options?.bytes ?? DEFAULT_LISP_PUZZLE_BUDGET.bytes,
   };
   try {
     validateBudget(budget);

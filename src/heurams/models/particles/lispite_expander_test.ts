@@ -244,7 +244,11 @@ Deno.test("展开器: 过程等不可序列化结果抛 ParticleError", () => {
 });
 
 Deno.test("展开器: 预算刹车终止 TCO 死循环", () => {
-  assertEquals(DEFAULT_EXPANDER_BUDGET, { steps: 100_000, ms: 1_000 });
+  assertEquals(DEFAULT_EXPANDER_BUDGET, {
+    steps: 100_000,
+    ms: 1_000,
+    bytes: 4 * 1024 * 1024,
+  });
 
   const expander = createLispiteExpander({ budget: { steps: 500, ms: 1_000 } });
   const budgetError = assertThrows(
@@ -299,17 +303,66 @@ Deno.test("展开器: define 不跨模板泄漏", () => {
   assertEquals(expander("lisp:(+ 2 3)", environment), 5);
 });
 
-Deno.test("展开器: set! 改写内置过程不污染后续求值", () => {
+Deno.test("展开器: 内建过程只读, set! 被拒且不污染后续求值", () => {
   const expander = createLispiteExpander();
   const environment = makeEnvironment();
 
-  assertEquals(expander("lisp:(begin (set! car 1) car)", environment), 1);
-  // 旧实现会把 car 永久改成 1，这里必须是干净的内置 car
+  // 沙箱 v2: 内建是只读绑定, 模板改写内建会被拒 (旧实现允许并永久改写 car)
+  const rejected = assertThrows(
+    () => expander("lisp:(set! car 1)", environment),
+    ParticleError,
+  );
+  assert(rejected.cause instanceof LispiteError);
+  assertStringIncludes(rejected.message, "只读绑定");
+
+  // 被拒后内置过程不受影响, 后续模板照常工作
   assertEquals(expander("lisp:(car (list 1 2))", environment), 1);
   assertEquals(expander("lisp:(procedure? car)", environment), true);
-  // 同一模板内的 set! 仍然生效（隔离的是跨模板，不是模板内部）
+  // 同一模板内对用户变量的 define / set! 仍然生效（隔离的是跨模板与环境）
   assertEquals(
     expander("lisp:(begin (define local 1) (set! local 2) local)", environment),
     2,
   );
+});
+
+Deno.test("展开器: 一次性环境隔离模板 A 的 define / set!（沙箱 v2）", () => {
+  const expander = createLispiteExpander();
+  const environment = makeEnvironment();
+
+  assertEquals(
+    expander(
+      "lisp:(begin (define helper 41) (set! helper 42) helper)",
+      environment,
+    ),
+    42,
+  );
+  // 模板 B 看不到模板 A 的 define
+  const leak = assertThrows(
+    () => expander("lisp:helper", environment),
+    ParticleError,
+  );
+  assertStringIncludes(leak.message, "未绑定");
+
+  // 模板 A 的 set! 没有改到内置, 模板 B 的内置照常
+  assertThrows(() => expander("lisp:(set! car 1)", environment), ParticleError);
+  assertEquals(expander("lisp:(car (list 1 2))", environment), 1);
+});
+
+Deno.test("展开器: bytes 预算拦住一次性大分配模板", () => {
+  const expander = createLispiteExpander({
+    budget: { steps: 100_000, ms: 1_000, bytes: 512 },
+  });
+  const environment = makeEnvironment({ big: "x".repeat(1_000) });
+
+  const budgetError = assertThrows(
+    () =>
+      expander(
+        'lisp:(string-append (get payload "big") (get payload "big"))',
+        environment,
+      ),
+    ParticleError,
+  );
+  assert(budgetError.cause instanceof LispiteBudgetError);
+  assertEquals(budgetError.cause.kind, "bytes");
+  assertStringIncludes(budgetError.message, "预算");
 });

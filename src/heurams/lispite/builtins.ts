@@ -7,7 +7,7 @@
  * @module
  */
 
-import { chargeStep } from "./budget.ts";
+import { chargeBytes, chargeStep } from "./budget.ts";
 import type { Environment } from "./environment.ts";
 import { LispiteError } from "./errors.ts";
 import { parseNumber } from "./reader.ts";
@@ -105,21 +105,81 @@ function dictArg(
   return value;
 }
 
+// ------------------------------ 预算辅助 ------------------------------
+
+/** 估算表元素占用的字节数: 每个槽位按一个指针 8 字节计 */
+const BYTES_PER_ELEMENT = 8;
+
+/** 估算字符串占用的字节数: JS 字符串按 UTF-16 code unit 计, 每个 2 字节 */
+function stringBytes(text: string): number {
+  return text.length * 2;
+}
+
+/** 估算表分配的字节数 */
+function listBytes(length: number): number {
+  return length * BYTES_PER_ELEMENT;
+}
+
+// ------------------------ 字符串: Unicode code point 语义 ------------------------
+
+/**
+ * 按 Unicode code point 统计字符串长度 (代理对算 1 个)
+ *
+ * 每 1024 个 code point 记一步, 长字符串的线性扫描也能被步数 / 时间预算打断.
+ */
+function codePointLength(text: string): number {
+  let count = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if ((count & 1023) === 0) chargeStep();
+    const code = text.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1);
+      // 高代理 + 低代理组成一个 code point (astral: emoji / 音乐符号等)
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * 把 code point 下标换算成 UTF-16 偏移 (substring 用)
+ *
+ * 调用方需保证 index 不超过 code point 长度; 越界时返回字符串末尾.
+ */
+function codePointOffset(text: string, index: number): number {
+  let seen = 0;
+  let offset = 0;
+  while (offset < text.length && seen < index) {
+    if ((seen & 1023) === 0) chargeStep();
+    const code = text.charCodeAt(offset);
+    offset += 1;
+    if (code >= 0xd800 && code <= 0xdbff && offset < text.length) {
+      const next = text.charCodeAt(offset);
+      if (next >= 0xdc00 && next <= 0xdfff) offset += 1;
+    }
+    seen += 1;
+  }
+  return offset;
+}
+
 /**
  * 安装标准库到指定环境
  *
  * @param environment 目标环境 (一般为全局环境)
  */
 export function installBuiltins(environment: Environment): void {
+  // 内建过程与常量一律安装为只读绑定: set! 会被拒, 同作用域 define 也不能覆盖
+  // (否则等于变相改写内建), 需要遮蔽时用 let / 闭包参数在子作用域局部定义.
   const define = (procedure: NativeProcedure): void => {
-    environment.define(procedure.name, procedure);
+    environment.defineReadonly(procedure.name, procedure);
   };
 
   // 常量
-  environment.define("true", true);
-  environment.define("false", false);
-  environment.define("nil", NIL);
-  environment.define("pi", Math.PI);
+  environment.defineReadonly("true", true);
+  environment.defineReadonly("false", false);
+  environment.defineReadonly("nil", NIL);
+  environment.defineReadonly("pi", Math.PI);
 
   // 算术
   define(
@@ -355,14 +415,18 @@ export function installBuiltins(environment: Environment): void {
   define(createNativeProcedure("dict?", 1, 1, (args) => isDictionary(args[0])));
 
   // 表
-  define(createNativeProcedure("list", 0, UNBOUNDED, (args) => [...args]));
   define(
-    createNativeProcedure(
-      "cons",
-      2,
-      2,
-      (args) => [args[0], ...listArg("cons", args[1], 1)],
-    ),
+    createNativeProcedure("list", 0, UNBOUNDED, (args) => {
+      chargeBytes(listBytes(args.length));
+      return [...args];
+    }),
+  );
+  define(
+    createNativeProcedure("cons", 2, 2, (args) => {
+      const tail = listArg("cons", args[1], 1);
+      chargeBytes(listBytes(tail.length + 1));
+      return [args[0], ...tail];
+    }),
   );
   define(
     createNativeProcedure("car", 1, 1, (args) => {
@@ -375,6 +439,7 @@ export function installBuiltins(environment: Environment): void {
     createNativeProcedure("cdr", 1, 1, (args) => {
       const list = listArg("cdr", args[0], 0);
       if (list.length === 0) throw new LispiteError("cdr 不能作用于空表");
+      chargeBytes(listBytes(list.length - 1));
       return list.slice(1);
     }),
   );
@@ -404,10 +469,13 @@ export function installBuiltins(environment: Environment): void {
   );
   define(
     createNativeProcedure("append", 0, UNBOUNDED, (args) => {
+      const lists = args.map((value, index) => listArg("append", value, index));
+      const total = lists.reduce((sum, list) => sum + list.length, 0);
+      // 先按输出规模计分配字节, 再按元素数计步: 一次 append 巨表不能绕过预算
+      chargeBytes(listBytes(total));
       const result: LispiteValue[] = [];
-      for (const [index, value] of args.entries()) {
-        for (const item of listArg("append", value, index)) {
-          // 按输出规模计步：避免一次 append 巨表绕过步数预算
+      for (const list of lists) {
+        for (const item of list) {
           chargeStep();
           result.push(item);
         }
@@ -418,6 +486,7 @@ export function installBuiltins(environment: Environment): void {
   define(
     createNativeProcedure("reverse", 1, 1, (args) => {
       const list = listArg("reverse", args[0], 0);
+      chargeBytes(listBytes(list.length));
       for (let index = 0; index < list.length; index += 1) chargeStep();
       return [...list].reverse();
     }),
@@ -454,6 +523,7 @@ export function installBuiltins(environment: Environment): void {
   define(
     createNativeProcedure("map", 2, UNBOUNDED, (args, context) => {
       const [procedure, lists, count] = collectLists("map", args);
+      chargeBytes(listBytes(count));
       const result: LispiteValue[] = [];
       for (let index = 0; index < count; index += 1) {
         // 按迭代次数计步：大表 map 不能只靠过程体里的求值步数兜底
@@ -465,8 +535,11 @@ export function installBuiltins(environment: Environment): void {
   );
   define(
     createNativeProcedure("filter", 2, 2, (args, context) => {
+      const list = listArg("filter", args[1], 1);
+      // 结果不超过输入规模, 先按输入上限计分配字节
+      chargeBytes(listBytes(list.length));
       const result: LispiteValue[] = [];
-      for (const item of listArg("filter", args[1], 1)) {
+      for (const item of list) {
         chargeStep();
         if (isTruthy(context.apply(args[0], [item]))) result.push(item);
       }
@@ -475,6 +548,8 @@ export function installBuiltins(environment: Environment): void {
   );
   define(
     createNativeProcedure("reduce", 3, 3, (args, context) => {
+      // reduce 不直接产出新容器 (累加器由 reduce 过程自身构建, 其分配由对应
+      // 内建计费), 因此这里按元素数计步即可覆盖时间 / 步数预算
       let accumulator = args[1];
       for (const item of listArg("reduce", args[2], 2)) {
         chargeStep();
@@ -509,6 +584,12 @@ export function installBuiltins(environment: Environment): void {
       const end = numbers.length === 1 ? numbers[0] : numbers[1];
       const step = numbers.length === 3 ? numbers[2] : 1;
       if (step === 0) throw new LispiteError("range 的步长不能为 0");
+      // 先按长度计分配字节: 大 range 不能靠"求值只有几步"绕过 bytes 预算.
+      // 方向与循环条件一致 (start/end 方向相反时为空 range, 不分配)
+      const count = step > 0
+        ? (end > start ? Math.ceil((end - start) / step) : 0)
+        : (start > end ? Math.ceil((start - end) / -step) : 0);
+      chargeBytes(listBytes(count));
       const result: LispiteValue[] = [];
       if (step > 0) {
         for (let value = start; value < end; value += step) {
@@ -528,40 +609,46 @@ export function installBuiltins(environment: Environment): void {
 
   // 字符串
   define(
-    createNativeProcedure(
-      "string-append",
-      0,
-      UNBOUNDED,
-      (args) =>
-        args.map((value, index) => stringArg("string-append", value, index))
-          .join(""),
-    ),
+    createNativeProcedure("string-append", 0, UNBOUNDED, (args) => {
+      const pieces = args.map((value, index) =>
+        stringArg("string-append", value, index)
+      );
+      chargeBytes(pieces.reduce((sum, piece) => sum + stringBytes(piece), 0));
+      return pieces.join("");
+    }),
   );
   define(
     createNativeProcedure(
       "string-length",
       1,
       1,
-      (args) => stringArg("string-length", args[0], 0).length,
+      // Unicode code point 语义: astral 字符 (emoji / 音乐符号) 算 1 个
+      (args) => codePointLength(stringArg("string-length", args[0], 0)),
     ),
   );
   define(
     createNativeProcedure("substring", 2, 3, (args) => {
       const text = stringArg("substring", args[0], 0);
+      // 索引统一按 Unicode code point, 与 string-length 对齐
+      const length = codePointLength(text);
       const start = numberArg("substring", args[1], 1);
       const end = args.length === 3
         ? numberArg("substring", args[2], 2)
-        : text.length;
+        : length;
       if (
         !Number.isInteger(start) || !Number.isInteger(end) || start < 0 ||
-        end > text.length ||
+        end > length ||
         start > end
       ) {
         throw new LispiteError(
-          `substring 索引非法: ${start} .. ${end} (字符串长度 ${text.length})`,
+          `substring 索引非法: ${start} .. ${end} (字符串长度 ${length} 个 code point)`,
         );
       }
-      return text.slice(start, end);
+      const from = codePointOffset(text, start);
+      const to = codePointOffset(text, end);
+      // 先用同一个估算公式计费再分配: (to - from) 就是结果的 UTF-16 长度
+      chargeBytes((to - from) * 2);
+      return text.slice(from, to);
     }),
   );
   define(
@@ -569,8 +656,10 @@ export function installBuiltins(environment: Environment): void {
       const text = stringArg("string-split", args[0], 0);
       const separator = stringArg("string-split", args[1], 1);
       if (separator === "") {
+        // 空分隔符按 Unicode code point 拆分 (astral 字符不会被拆成半个代理对)
         // 按字符数计步（先计步再建表，避免一次性分配后才发现超预算）
         for (let index = 0; index < text.length; index += 1) chargeStep();
+        chargeBytes(stringBytes(text));
         return [...text];
       }
       // 先数分隔符（不分配结果表），按结果元素数计步后再 split
@@ -581,37 +670,43 @@ export function installBuiltins(environment: Environment): void {
         cursor = text.indexOf(separator, cursor + separator.length);
       }
       for (let index = 0; index < parts; index += 1) chargeStep();
+      chargeBytes(stringBytes(text) + listBytes(parts));
       return text.split(separator);
     }),
   );
   define(
     createNativeProcedure("string-join", 2, 2, (args) => {
       const separator = stringArg("string-join", args[1], 1);
+      const list = listArg("string-join", args[0], 0);
       const pieces: string[] = [];
-      for (
-        const [index, value] of listArg("string-join", args[0], 0).entries()
-      ) {
+      let total = stringBytes(separator) * Math.max(0, list.length - 1);
+      for (const [index, value] of list.entries()) {
         chargeStep();
-        pieces.push(stringArg("string-join", value, index));
+        const piece = stringArg("string-join", value, index);
+        total += stringBytes(piece);
+        pieces.push(piece);
       }
+      chargeBytes(total);
       return pieces.join(separator);
     }),
   );
   define(
-    createNativeProcedure(
-      "string-upcase",
-      1,
-      1,
-      (args) => stringArg("string-upcase", args[0], 0).toUpperCase(),
-    ),
+    createNativeProcedure("string-upcase", 1, 1, (args) => {
+      const text = stringArg("string-upcase", args[0], 0);
+      const result = text.toUpperCase();
+      // 大小写映射可能改变 code point 数 (如 ß → SS), 按结果计分配字节
+      chargeBytes(stringBytes(result));
+      return result;
+    }),
   );
   define(
-    createNativeProcedure(
-      "string-downcase",
-      1,
-      1,
-      (args) => stringArg("string-downcase", args[0], 0).toLowerCase(),
-    ),
+    createNativeProcedure("string-downcase", 1, 1, (args) => {
+      const text = stringArg("string-downcase", args[0], 0);
+      const result = text.toLowerCase();
+      // 大小写映射可能改变 code point 数, 按结果计分配字节
+      chargeBytes(stringBytes(result));
+      return result;
+    }),
   );
   define(
     createNativeProcedure("string-replace", 3, 3, (args) => {
@@ -627,6 +722,12 @@ export function installBuiltins(environment: Environment): void {
         cursor = text.indexOf(from, cursor + from.length);
       }
       for (let index = 0; index < matches; index += 1) chargeStep();
+      // 按替换后的估算长度计分配字节 (替换可能放大或缩小字符串)
+      const estimated = Math.max(
+        0,
+        text.length + matches * (to.length - from.length),
+      );
+      chargeBytes(estimated * 2);
       return text.replaceAll(from, to);
     }),
   );
@@ -701,6 +802,7 @@ export function installBuiltins(environment: Environment): void {
   define(
     createNativeProcedure("keys", 1, 1, (args) => {
       const keys = Object.keys(dictArg("keys", args[0], 0));
+      chargeBytes(listBytes(keys.length));
       for (let index = 0; index < keys.length; index += 1) chargeStep();
       return keys;
     }),
@@ -708,6 +810,7 @@ export function installBuiltins(environment: Environment): void {
   define(
     createNativeProcedure("values", 1, 1, (args) => {
       const values = Object.values(dictArg("values", args[0], 0));
+      chargeBytes(listBytes(values.length));
       for (let index = 0; index < values.length; index += 1) chargeStep();
       return values;
     }),

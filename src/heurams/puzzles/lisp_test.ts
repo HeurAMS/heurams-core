@@ -662,6 +662,11 @@ Deno.test("Lisp 谜题: 非法预算配置抛 PuzzleError", () => {
     "预算配置非法",
     { budget: { ms: -5 } },
   );
+  expectPuzzleError(
+    `(puzzle (text "x") (self-grade))`,
+    "预算配置非法",
+    { budget: { bytes: 0 } },
+  );
 });
 
 Deno.test("Lisp 谜题: define 状态不跨物化泄漏", () => {
