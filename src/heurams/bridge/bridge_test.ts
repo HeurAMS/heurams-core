@@ -13,6 +13,7 @@ import { assert, assertEquals } from "@std/assert";
 import "./main.ts";
 
 import type { JsonObject } from "../core/mod.ts";
+import { CORE_VERSION } from "../version.ts";
 import { materialTextByteSize } from "../repo/materials.ts";
 import { encodeRepoSnapshot, sealRepoSnapshot } from "../repo/snapshot.ts";
 import {
@@ -25,7 +26,6 @@ interface Bridge {
   protocolVersion: number;
   version: string;
   core: string;
-  encodeRepo(snapshotJson: string): string;
   sealRepo(repoContentJson: string): string;
   inspectRepo(repoJson: string): string;
   materialIndex(repoJson: string): string;
@@ -62,8 +62,9 @@ interface Bridge {
 const bridge = (globalThis as unknown as { HeurAMS: Bridge }).HeurAMS;
 const decoder = new TextDecoder();
 
-Deno.test("bridge: 暴露内核展示版本", () => {
-  assertEquals(bridge.version, "0.1.0");
+Deno.test("bridge: 暴露内核展示版本（唯一来源 version.ts）", () => {
+  assertEquals(bridge.version, CORE_VERSION);
+  assert(/^\d+\.\d+\.\d+$/.test(CORE_VERSION), "版本号应为 semver");
 });
 
 /**
@@ -409,28 +410,10 @@ Deno.test("bridge: 未知算法名 → BAD_CONFIG（不是内容/用户状态错
   );
 });
 
-Deno.test("bridge: core/version 标识与 encodeRepo 规范化往返", () => {
+Deno.test("bridge: core/version/protocol 标识", () => {
   assertEquals(bridge.core, "heurams-core");
-  assertEquals(bridge.version, "0.1.0");
+  assertEquals(bridge.version, CORE_VERSION);
   assertEquals(bridge.protocolVersion, 2);
-
-  const repoJson = sampleRepoJson();
-  const encoded = parse(bridge.encodeRepo(repoJson));
-  assertEquals(encoded["ok"], true);
-  const snapshotText = (encoded["data"] as Record<string, unknown>)[
-    "snapshot"
-  ] as string;
-  const snapshot = JSON.parse(snapshotText) as Record<string, unknown>;
-  assertEquals(snapshot["formatVersion"], REPO_FORMAT_VERSION);
-  assertEquals(snapshot["contentHash"], JSON.parse(repoJson).contentHash);
-
-  // 已是规范化文本 → 再编码字节完全一致（幂等）
-  const again = parse(bridge.encodeRepo(snapshotText));
-  assertEquals(again["ok"], true);
-  assertEquals(
-    (again["data"] as Record<string, unknown>)["snapshot"],
-    snapshotText,
-  );
 });
 
 // ---------------------------------------------------------------------------

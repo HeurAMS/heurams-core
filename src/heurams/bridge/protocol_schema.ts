@@ -314,13 +314,7 @@ export const BRIDGE_PROTOCOL_SCHEMA: BridgeProtocolSchema = {
       summary: "释放内核侧会话 handle（不存在时忽略）",
       debug: false,
     },
-    {
-      name: "encodeRepo",
-      params: [{ name: "snapshotJson", type: "string", optional: false }],
-      returns: "{snapshot: string}",
-      summary: "解码后按 jsonCodec 重新规范化快照（调试 / 迁移用）",
-      debug: false,
-    },
+
     {
       name: "sealRepo",
       params: [{ name: "repoContentJson", type: "string", optional: false }],

@@ -77,6 +77,7 @@ import {
   parseProgram,
 } from "../lispite/index.ts";
 import { createSeed } from "../puzzles/rng.ts";
+import { CORE_VERSION } from "../version.ts";
 import {
   type AtomSummary,
   materializeAtoms,
@@ -104,9 +105,6 @@ import {
   resolveMaterialRefs,
   resolveMaterialRefValue,
 } from "../repo/materials.ts";
-
-/** 内核展示版本；与协议版本分开（协议版本来自 protocol_schema.ts）。 */
-const CORE_VERSION = "0.1.0";
 
 const clock: Clock = {
   timestamp: () => Date.now() / 1000,
@@ -1316,12 +1314,7 @@ const bridge = {
       return ok({ disposed: true });
     });
   },
-  encodeRepo(snapshotJson: string): string {
-    return wrapAs(BRIDGE_ERROR.BAD_REPO, () => {
-      const snapshot = decodeSnapshot(snapshotJson);
-      return ok({ snapshot: decoder.decode(encodeRepoSnapshot(snapshot)) });
-    });
-  },
+
   sealRepo(repoContentJson: string): string {
     return wrapAs(BRIDGE_ERROR.BAD_REPO, () => {
       const snapshot = sealRepoContentText(repoContentJson);

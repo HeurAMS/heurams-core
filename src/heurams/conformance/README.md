@@ -61,7 +61,8 @@ deno test --allow-read --allow-write conformance/
   单空题 / bank 被去重的旧题面都应回退文本输入。
 - 词库点选的"已用完"状态按 `bankWordRemaining` 计算；渲染成"每个 bank 词条一个
   chip"或"同值一个 chip + 剩余次数"都行，写进测试的应该是**可选值与剩余次数**。
-- 本目录的 fixture 可直接在 KiriMemo 测试里读取（路径示例：
-  `../heurams-core/src/heurams/conformance/fixtures/*.json`），用同一批
-  断言（单空无 bank、多空可完成、重复答案可完成、交互
-  slot/判分一致）做跨端回归。
+- 本目录的 fixture 由 `./tools/heur codegen` 复制到
+  `KiriMemo/test/fixtures/conformance/*.json`（生成物，`codegen --check`
+  防漂移）， KiriMemo 的 `test/conformance_fixture_test.dart` 用真实 Dart
+  渲染器逐份渲染并 校验顶层字段属于 protocol schema——客户端渲染层不再只靠 core
+  内部自洽保证。

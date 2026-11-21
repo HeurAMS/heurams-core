@@ -1,14 +1,15 @@
 /**
- * 跨前端 conformance 测试集（真实 IR fixture + TUI/Web 同一批断言）
+ * conformance 测试集（真实 IR fixture + TUI/Web 双参考路径同一批断言）
  *
  * fixture 由 `fixture_sources.ts` 用真实物化管线生成、落盘在 `fixtures/*.json`，
- * 供 KiriMemo 等宿主复用；本测试做两件事：
+ * 再由 heur codegen 复制给 KiriMemo 测试消费；本测试做两件事：
  *
  * 1. **fixture 真实性**：重新物化并与落盘 JSON 逐字段比对（防止 fixture 手改/漂移）；
- * 2. **跨前端语义**：对同一份 fixture，TUI 参考渲染器（键盘）与 Web 参考渲染器
- *    （`web/model.ts` 纯逻辑 + `puzzles/bank.ts` 共享语义）必须产出**相同**的
- *    `PuzzleInteraction` 与判分结果；单空题都回退文本输入，多空题都能点选完成，
- *    重复答案都能填满。
+ * 2. **双参考路径语义**：对同一份 fixture，TUI 参考渲染器（键盘）与 Web 参考
+ *    渲染器（`web/model.ts` 纯逻辑 + `puzzles/bank.ts` 共享语义）必须产出
+ *    **相同**的 `PuzzleInteraction` 与判分结果；单空题都回退文本输入，多空题
+ *    都能点选完成，重复答案都能填满。注意：这里只能证明 core 内部两条参考路径
+ *    自洽；真实客户端渲染由 KiriMemo 的 fixture 测试覆盖（ISS-041）。
  *
  * 覆盖 fixture：单空 / 多空唯一答案 / 多空重复答案 / 带 materials 的真实 repo。
  *
