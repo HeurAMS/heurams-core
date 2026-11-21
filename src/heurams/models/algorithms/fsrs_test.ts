@@ -6,8 +6,9 @@
  * 兼容、isDue / nextDate / getRating / checkIntegrity、UTC 日戳换算、
  * revise 纯函数语义、非法数据报错，以及与 Electron 端口的集成。
  *
- * 期望值对应 ts-fsrs 4.7.1（FSRS-5.0）的默认参数；升级依赖后若数值变化，
- * 需要同步更新 `fsrs.ts` 模块文档与这里的回归断言。
+ * 期望值对应 ts-fsrs 4.7.1（FSRS-5.0）的默认参数（现由本地 `fsrs_core.ts`
+ * 移植实现）；升级实现后若数值变化，需要同步更新 `fsrs.ts` / `fsrs_core.ts`
+ * 模块文档、`fsrs_golden_4_7_1.ts` 与这里的回归断言。
  *
  * @module
  */
