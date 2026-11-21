@@ -14,20 +14,21 @@ import {
 } from "@std/assert";
 
 import { jsonCodec, type JsonObject, type JsonValue } from "../../core/mod.ts";
+// 测试直接引用具体模块（而不是只经 mod.ts barrel）：这些实现文件的所有权由本测试登记。
 import {
-  type Algorithm,
   assembleAtom,
   Atom,
   type AtomDeps,
   type AtomSnapshot,
+} from "./atom.ts";
+import { type Algorithm, Electron } from "./electron.ts";
+import { type ContentExpander, Nucleon } from "./nucleon.ts";
+import {
   type Clock,
-  type ContentExpander,
-  Electron,
-  Nucleon,
   type Orbital,
   ParticleError,
   type SchedulableAtom,
-} from "./mod.ts";
+} from "./types.ts";
 
 // ============================================================================
 // 测试替身

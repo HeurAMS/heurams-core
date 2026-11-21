@@ -115,7 +115,31 @@ createSession(algodataJson) / snapshot 的既有契约。
   `KiriMemo/docs/HANDOVER.md` 的 sha256 段）；KiriMemo `flutter test` =
   **1210 passed / 20 skipped**（同日完成的 ISS-004 架构重构：CoreController
   3300→622 行 + 全量页面 VM，新增 28 个 VM 单测/2 个服务单测，见
-  `KiriMemo/docs/ARCHITECTURE.md`）。
+### 0.3 2026-11-21 第二批增补：FSRS 自研 / shape allowlist 清零 / verify 构建覆盖
+
+- **FSRS 自研（ISS-003）**：删除运行时依赖 `npm:ts-fsrs@4`，把 ts-fsrs 4.7.1
+  （FSRS-5.0）BasicScheduler 调度路径逐函数移植到
+  `models/algorithms/fsrs_core.ts`（MIT 声明保留；`fsrs_golden_4_7_1.ts` 记录
+  oracle 数据）。差分验证：低层 205,960 组 + 适配器层 11,314 组 algodata 全字段
+  0 差异；golden 测试 5 条固化；deno.lock 清理 ts-fsrs 段。bridge 产物
+  322,420 → 304,576 B（sha256
+  `eee3d5dd60b65e2f47e4f31f05d192c9ac437315fe52c6f580a6c83ae0ff4ce9`），
+  KiriMemo 资产已同步；决策见 ADR-0010。
+- **shape allowlist 清零（ISS-006）**：删除死代码 `infra/fsm.ts`、`infra/timer.ts`；
+  `hasher.ts` 去掉过时 TODO 并导出流式类、补 `xxh32_test.ts`（xxhsum 向量 +
+  流式分块）；`registry.ts` / `particles/atom.ts` 补直接测试（此前 orphan 是
+  shape glob 假阳性）。`tools/shape.toml` allowlist 7 → 0。
+- **shape glob 修复（ISS-012）**：`globMatch` 转义正则元字符（`**/*.d.ts`
+  不再误排除 `mod.ts`）；shape 扫描 files 153→165，唯一新暴露 orphan
+  `bridge/build.ts` 登记为构建入口 root；测试 +3。
+- **verify 构建覆盖（ISS-010）**：`tools/workspace.toml` 新增 client
+  `build-release`（kind=build → `KiriMemo/tool/build_release.sh`），default
+  （含 `--changed`）会真跑 web+linux release 构建，`--quick` 不含；脚本内部并行
+  （本机冷构建 ~110s→36s，热态 22.7s），`--serial`/`KIRI_BUILD_SERIAL=1` 回退；
+  `tool/ci.sh` 复用同一入口；verify 的旧提示删除。
+- 门禁：core `deno task test` = **741 passed / 0 failed**；tools `deno task test`
+  = **184 passed**；KiriMemo `flutter test` = **1210 passed / 20 skipped**；
+  `heur verify --changed` 全绿（client 含真实 release 构建）。
 
 ---
 
@@ -229,7 +253,7 @@ demo 启动会因缺少静态资源而失败。
 | config     | 学习配置契约与校验         | types/defaults/parse/deno/mod                                                       | scheduledNew 35 默认；selection.scheduledNew 是派生字段；merge 不等于「保留文件缺省」    |
 | lispite    | Lisp 解释器                | reader/evaluator/builtins/budget/repl/line_editor                                   | TCO；预算只管解释器步数；expander 单例有状态泄漏                                         |
 | particles  | 内容与状态粒子             | nucleon/electron/atom/lispite_expander                                              | Electron 写穿共享 algodata；Nucleon 两阶段展开；minRate 用 Infinity（依赖 jsonCodec）    |
-| algorithms | 4 种调度算法               | sm2/nsp0/sm15m/fsrs/registry                                                        | 纯函数 revise；NSP-0 产 Infinity；SM-15M 最复杂且慢；FSRS 依赖 npm:ts-fsrs@4（锁 4.7.1） |
+| algorithms | 4 种调度算法               | sm2/nsp0/sm15m/fsrs/fsrs_core/registry                                              | 纯函数 revise；NSP-0 产 Infinity；SM-15M 最复杂且慢；FSRS 为自研 FSRS-5（移植 ts-fsrs 4.7.1，无运行时依赖，golden 固化） |
 | machine    | 三层调度与快照             | router/procession/expander/machine/selection/session_store                          | ADVANCE_RATING=4；新原子首轮固定质量 5；快照冻结题面；旧快照边界多                       |
 | puzzles    | IR + DSL + 判分 + TUI      | ir/grade/materialize/legacy/lisp/library/rng/tui                                    | IR 版本化；新原语要同步 5 处；cloze.bank 跨端未收口                                      |
 | repo       | 格式/迁移/分发/会话        | snapshot/content_hash/assemble/session/deno_store/opfs_store/pack/envelope/remote/… | algodata 回填缺陷；OPFS source 丢 puzzles；JSON 往返只走 codec                           |
@@ -376,10 +400,12 @@ KiriMemo 侧边界（详见 docs/handover/05）：
   interval=Infinity（掌握后永不到期）；real_rept 递增是移植约定。
 - SM-15M：回归/遗忘曲线/FI-G/RFM/OFM 完整移植 + 单卡历史序列化；每次 revise 重建
   20×20 曲线矩阵与回归（桌面 V8 探针约 4.1ms/次，QuickJS 未验证）。
-- FSRS：基于 npm:ts-fsrs@4（deno.lock 锁 4.7.1）；与经典 py-fsrs 有 5
-  条已知差异（模块头注释必读）；checkIntegrity 对历史字段规模无上限。
-- 待收口：ts-fsrs 的 import map TODO 未做（模块内直接写 npm: 说明符）；SM15MData
-  与 NSP-0/SM-15M 常量未从 barrel 导出；registry 无独立测试。
+- FSRS：自研 FSRS-5 调度核心（fsrs_core.ts 为 ts-fsrs 4.7.1 默认参数路径的逐函数
+  移植，MIT 声明保留；fsrs_golden_4_7_1.ts 记录 oracle 数据）；无运行时依赖，
+  与经典 py-fsrs 有 5 条已知差异（模块头注释必读）；checkIntegrity 对历史字段
+  规模无上限。
+- 已收口（2026-11-21，见 §0.3）：ts-fsrs 运行时依赖与 import map TODO 删除；
+  registry 补独立测试；shape allowlist 清零；`verify` 默认覆盖 client 构建。
 
 ### 3.6 machine（约 1,577 行源码）
 
@@ -860,11 +886,11 @@ chargeStep
 | R7   | efficiency 与 assemble 组装逻辑重复                                                                                                                            | assemble.ts:43-64 vs efficiency/mod.ts:76-111          | 抽共享 buildAtom；改 algodata 回填时两处同步                                      |
 | R8   | summarizeRepo 不校验 typedef.common，plan 成功但 createSession 失败                                                                                            | efficiency/mod.ts:40-58                                | 提前校验或复用同一入口                                                            |
 | R9   | SM-15M 每次 revise 重建 400 格曲线 + OFM 回归（桌面约 4.1ms/次，QuickJS 未验证）                                                                               | sm15m.ts:586-611,718-771,1017-1023                     | 真机测；必要时缓存上一模型（会破坏纯函数约定，谨慎）                              |
-| R10  | FSRS / ts-fsrs 版本策略：@4 允许漂移、测试钉死 4.7.1；import map TODO                                                                                          | fsrs.ts:55-77、deno.lock、fsrs_test.ts:9-12            | 固定精确版本或 CI 锁定；收口 import map                                           |
+| R10  | FSRS / ts-fsrs 版本策略：@4 允许漂移、测试钉死 4.7.1；import map TODO                                                                                          | fsrs.ts:55-77、deno.lock、fsrs_test.ts:9-12            | 固定精确版本或 CI 锁定；收口 import map（**2026-11-21 已由自研 fsrs_core + golden 收口，见 §0.3**） |
 | R11  | NSP-0 产 Infinity，裸 JSON 会写坏（必须走 jsonCodec/tolerant_json）                                                                                            | nsp0.ts:201-212                                        | 新增持久化通道时强制 codec；文档强调                                              |
 | R12  | SM-15M checkIntegrity 不限历史字段规模/键合法性                                                                                                                | sm15m.ts:350-357 vs 99-103                             | 校验规模与键格式                                                                  |
 | R13  | algorithms barrel 导出不一致（SM15MData、NSP-0/SM-15M 常量）                                                                                                   | algorithms/mod.ts:22                                   | 统一导出，避免测试从子模块 import                                                 |
-| R14  | infra/fsm、infra/timer 死代码零测试；xxh32 无测试；barrel 不导出流式类；TODO 过时                                                                              | infra/*、hasher.ts:1                                   | 删除或接入 + 补测试                                                               |
+| R14  | infra/fsm、infra/timer 死代码零测试；xxh32 无测试；barrel 不导出流式类；TODO 过时                                                                              | infra/*、hasher.ts:1                                   | 删除或接入 + 补测试（**2026-11-21 已收口：删 fsm/timer、补 xxh32/registry 测试、修 barrel TODO，见 §0.3**） |
 | R15  | repo/mod.ts 门面导出不全；deno_store 注释「唯一碰 Deno fs」过时                                                                                                | repo/mod.ts:9-26、deno_store.ts:4-5                    | 整理导出面与注释                                                                  |
 | R16  | contentHash 文档漏 puzzles；README 测试数 539 过时（实际 545）；OPFS source 不支持 puzzles 未在 FORMAT 声明                                                    | FORMAT.md:68-79、README.md:175                         | 一次性文档收口                                                                    |
 | R17  | web server 对坏 JSON 返回 500（应 400）；/api/debug/rate 与 debugEval 是后门；assertWebAssets 无调用方；README API 表缺 debug rate；声称的 Chromium E2E 无脚本 | web/server.ts:94-97,158-162；README                    | 修状态码、接上或删除死代码、补 E2E 脚本或改文档                                   |

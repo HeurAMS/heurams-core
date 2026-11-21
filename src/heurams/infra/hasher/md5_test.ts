@@ -1,6 +1,6 @@
 import { assertEquals } from "@std/assert";
 import { createHash } from "node:crypto";
-import { MD5, md5, md5Canonical, md5Hex } from "./md5.ts";
+import { MD5, md5, md5Canonical, md5Hex } from "../hasher.ts";
 
 // RFC 1321 附录 A.5 的测试集
 const VECTORS: [string, string][] = [

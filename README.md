@@ -37,7 +37,7 @@ src/heurams/
     tui/                IR 的 TUI 参考渲染器 + 交互控制器
   web/                  Web IR 渲染器（浏览器 app）、HTTP 协议、demo 服务端
   bridge/              Flutter/QuickJS 内核桥（globalThis.HeurAMS）+ 构建脚本
-  infra/                早期工具（hasher/fsm/timer），独立于学习主线
+  infra/                早期工具（hasher/md5/xxh32），独立于学习主线；fsm/timer 已于 2026-11-21 删除
   main.ts               Web demo 入口
   deno.json             import map 与 task
 build/                  本地生成物（repo-cngk、session、web 产物），已 gitignore
@@ -134,7 +134,7 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
 - ✅ Lispite：完整解释器 + budget + REPL/行编辑；
 - ✅ particles：两阶段内容展开、Electron/Algorithm 端口、Atom、legacy/`lisp:`
   模板；
-- ✅ 算法：SM-2 / NSP-0 / SM-15M / FSRS（FSRS 基于 `ts-fsrs`，差异见模块文档）+
+- ✅ 算法：SM-2 / NSP-0 / SM-15M / FSRS（FSRS 为自研 FSRS-5，移植自 ts-fsrs 4.7.1、无运行时依赖）+
   算法 registry；
 - ✅ machine：三层调度、评分/重排、幂等收尾、可序列化快照（含当前
   PuzzleInstance + seed）；
@@ -207,8 +207,9 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
 - cloze 词库语义已收口（`materializerVersion = 2`）：单空题不生成 bank、多空
   bank 只含答案词（重复答案保留多份）、占用按值次数判定；TUI/Web 参考前端与
   KiriMemo 都按该契约实现。限制仍在：Lisp DSL 的 cloze 原语还不能生成 bank。
-- FSRS 使用 `npm:ts-fsrs@4` 默认参数，和经典 `py-fsrs` 的短期间隔/`fsrs_step`
+- FSRS 使用自研 FSRS-5 调度核心（逐函数移植 ts-fsrs 4.7.1 默认参数，无运行时依赖；
+  golden 数据记录 oracle 来源），和经典 `py-fsrs` 的短期间隔/`fsrs_step`
   语义有差异；属性测试实测 `maximum_interval=36500` 封顶附近间隔可达 36500~36502
   （due 仍严格单调）； SM-15M 的跨卡共享统计改为单卡 algodata 序列化；NSP-0 按旧
   TS 约定维护 `real_rept`。
-- `infra/` 是早期工具，独立于学习主线；`arm/` 已移除。
+- `infra/` 是早期工具（hasher/md5/xxh32），独立于学习主线；`fsm`/`timer` 与 `arm/` 已移除。
