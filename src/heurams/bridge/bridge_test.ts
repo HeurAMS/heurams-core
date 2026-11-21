@@ -26,6 +26,7 @@ interface Bridge {
   version: string;
   core: string;
   encodeRepo(snapshotJson: string): string;
+  sealRepo(repoContentJson: string): string;
   inspectRepo(repoJson: string): string;
   materialIndex(repoJson: string): string;
   materialText(repoJson: string, name: string): string;
@@ -319,7 +320,7 @@ Deno.test("bridge: plan/overview 注入 algodata 后不重算 contentHash", () =
 Deno.test("bridge: core/version 标识与 encodeRepo 规范化往返", () => {
   assertEquals(bridge.core, "heurams-core");
   assertEquals(bridge.version, "0.1.0");
-  assertEquals(bridge.protocolVersion, 1);
+  assertEquals(bridge.protocolVersion, 2);
 
   const repoJson = sampleRepoJson();
   const encoded = parse(bridge.encodeRepo(repoJson));
@@ -338,6 +339,181 @@ Deno.test("bridge: core/version 标识与 encodeRepo 规范化往返", () => {
     (again["data"] as Record<string, unknown>)["snapshot"],
     snapshotText,
   );
+});
+
+// ---------------------------------------------------------------------------
+// sealRepo：宿主动态构造的内容（预置单元集，如日记）→ 内核校验并盖指纹
+// ---------------------------------------------------------------------------
+
+/** 一条日记条目：宿主只提供内容，不提供 contentHash */
+interface JournalSeedEntry {
+  ident: string;
+  date: string;
+  title: string;
+  body: string;
+}
+
+/** 合成日记预置单元集的内容 JSON（无 contentHash，模拟宿主生成结果） */
+function journalRepoContent(entries: readonly JournalSeedEntry[]): string {
+  return JSON.stringify({
+    formatVersion: REPO_FORMAT_VERSION,
+    manifest: {
+      format_version: REPO_FORMAT_VERSION,
+      package: "journal",
+      version: "1",
+      title: "日记",
+      author: "__heurams__",
+      desc: "按日回顾的私人记录",
+    },
+    typedef: {
+      common: {
+        delimiter: "/",
+        puzzles: {
+          DiaryRecall: {
+            __origin__: "recognition",
+            primary: 'lisp:(get payload "prompt")',
+            secondary: [],
+            top_dim: ['lisp:(get payload "date")'],
+            __hint__: 'lisp:(get payload "body")',
+          },
+        },
+      },
+    },
+    // 调度阶段是内核固定的三层队列（quick_review / recognition /
+    // final_review）：日记只做一次自评回顾，所以前两层各一次、总体复习留空。
+    schedule: {
+      schedule: ["quick_review", "recognition", "final_review"],
+      routes: {
+        quick_review: [["DiaryRecall", "1.0"]],
+        recognition: [["DiaryRecall", "1.0"]],
+        final_review: [],
+      },
+      annotation: {
+        quick_review: "回顾旧日记",
+        recognition: "新日记",
+        final_review: "总结",
+      },
+    },
+    payload: entries.map((entry) => ({
+      ident: entry.ident,
+      data: {
+        date: entry.date,
+        title: entry.title,
+        prompt: entry.date + " · " + entry.title,
+        body: entry.body,
+      },
+    })),
+    puzzles: [],
+  });
+}
+
+Deno.test("bridge: sealRepo 盖指纹后可建会话、自评评级并回写 algodata", () => {
+  const contentJson = journalRepoContent([
+    {
+      ident: "diary/2026-11-20/001",
+      date: "2026-11-20",
+      title: "傍晚散步",
+      body: "沿河走了四十分钟，风很凉。",
+    },
+  ]);
+  const sealed = parse(bridge.sealRepo(contentJson));
+  assertEquals(sealed["ok"], true);
+  const sealedData = sealed["data"] as Record<string, unknown>;
+  const snapshotJson = sealedData["snapshot"] as string;
+  const contentHash = sealedData["contentHash"] as string;
+  assert(contentHash.startsWith("sha256:"));
+
+  // 同一份内容：inspectRepo（强制重算）必须得到同一个指纹
+  const inspected = parse(bridge.inspectRepo(snapshotJson));
+  assertEquals(inspected["ok"], true);
+  assertEquals(
+    (inspected["data"] as Record<string, unknown>)["contentHash"],
+    contentHash,
+  );
+
+  // 建会话 → 题面是 recognition 自评题型，提示内容来自 payload
+  const created = parse(
+    bridge.createSession(snapshotJson, CONFIG, null, null, "journal-seed"),
+  );
+  assertEquals(created["ok"], true);
+  const createdData = created["data"] as Record<string, unknown>;
+  const handle = createdData["handle"] as string;
+  const state = createdData["state"] as Record<string, unknown>;
+  const instance = state["instance"] as Record<string, unknown>;
+  assertEquals(instance["kind"], "recognition");
+  const viewJson = JSON.stringify(instance["view"]);
+  assert(viewJson.includes("self-rate"));
+  assert(viewJson.includes("2026-11-20"));
+  assert(viewJson.includes("傍晚散步"));
+  assert(viewJson.includes("沿河走了四十分钟"));
+
+  // 自评：rating 直接进算法（SRS），round 结束时写回 algodata
+  const submitted = parse(
+    bridge.submit(handle, JSON.stringify({ mode: "self", rating: 5 })),
+  );
+  assertEquals(submitted["ok"], true);
+  const outcome = (submitted["data"] as Record<string, unknown>)[
+    "outcome"
+  ] as Record<string, unknown>;
+  assertEquals(outcome["rating"], 5);
+  assertEquals(outcome["correct"], null);
+
+  const snapshot = parse(bridge.snapshot(handle))["data"] as Record<
+    string,
+    unknown
+  >;
+  const algodataJson = snapshot["algodata"] as string;
+  assert(algodataJson.includes("diary/2026-11-20/001"));
+  const algodata = JSON.parse(algodataJson) as Array<[string, unknown]>;
+  assertEquals(algodata.length, 1);
+  assertEquals(algodata[0][0], "diary/2026-11-20/001");
+  bridge.dispose(handle);
+});
+
+Deno.test("bridge: sealRepo 拒绝非法内容，并忽略输入里的 algodata/contentHash", () => {
+  // 缺 published 内容字段 → BAD_REPO
+  const missing = parse(
+    bridge.sealRepo(
+      JSON.stringify({
+        formatVersion: REPO_FORMAT_VERSION,
+        manifest: {},
+        typedef: {},
+        schedule: {},
+      }),
+    ),
+  );
+  assertEquals(missing["ok"], false);
+  assertEquals(
+    (missing["error"] as Record<string, unknown>)["code"],
+    "BAD_REPO",
+  );
+
+  // 输入里夹带 algodata / contentHash：一律忽略，指纹与干净内容一致
+  const entries: JournalSeedEntry[] = [
+    {
+      ident: "diary/2026-11-21/001",
+      date: "2026-11-21",
+      title: "图书馆",
+      body: "借了两本书。",
+    },
+  ];
+  const clean = parse(bridge.sealRepo(journalRepoContent(entries)));
+  const pollutedValue = JSON.parse(journalRepoContent(entries)) as Record<
+    string,
+    unknown
+  >;
+  pollutedValue["algodata"] = [["ghost", { is_activated: 1 }]];
+  pollutedValue["contentHash"] = "sha256:" + "0".repeat(64);
+  const polluted = parse(bridge.sealRepo(JSON.stringify(pollutedValue)));
+  assertEquals(polluted["ok"], true);
+  assertEquals(
+    (polluted["data"] as Record<string, unknown>)["contentHash"],
+    (clean["data"] as Record<string, unknown>)["contentHash"],
+  );
+  const pollutedSnapshot = JSON.parse(
+    (polluted["data"] as Record<string, unknown>)["snapshot"] as string,
+  ) as Record<string, unknown>;
+  assertEquals(pollutedSnapshot["algodata"], []);
 });
 
 // ---------------------------------------------------------------------------

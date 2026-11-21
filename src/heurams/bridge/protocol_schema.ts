@@ -177,7 +177,7 @@ export const BRIDGE_ERROR_CODES: readonly BridgeProtocolErrorCode[] = (
 
 /** 完整协议 schema（唯一源）。 */
 export const BRIDGE_PROTOCOL_SCHEMA: BridgeProtocolSchema = {
-  protocolVersion: 1,
+  protocolVersion: 2,
   bridgeFields: [
     {
       name: "protocolVersion",
@@ -315,6 +315,14 @@ export const BRIDGE_PROTOCOL_SCHEMA: BridgeProtocolSchema = {
       params: [{ name: "snapshotJson", type: "string", optional: false }],
       returns: "{snapshot: string}",
       summary: "解码后按 jsonCodec 重新规范化快照（调试 / 迁移用）",
+      debug: false,
+    },
+    {
+      name: "sealRepo",
+      params: [{ name: "repoContentJson", type: "string", optional: false }],
+      returns: "{snapshot: string, contentHash: string}",
+      summary:
+        "校验宿主构造的内容（不含 contentHash）并盖指纹；用于宿主动态生成的预置单元集（如日记）",
       debug: false,
     },
     {

@@ -34,11 +34,19 @@ export interface SnapshotValidationOptions {
   verifyContentHash?: boolean;
 }
 
-/** 校验任意值是否是合法的 RepoSnapshot */
-export function assertRepoSnapshot(
+/** 可盖章的仓库内容：不含 algodata（用户状态）与 contentHash（指纹本身） */
+export type RepoSealContent = Omit<RepoSnapshotContent, "algodata">;
+
+/**
+ * 校验任意值是否是合法的仓库**内容**（不含 algodata / contentHash）
+ *
+ * 内容包加载与宿主构造内容共用这一层校验。内核桥的 `sealRepo` 用它接受
+ * 宿主生成的预置单元集内容（例如 KiriMemo 的日记条目），再由
+ * {@link sealRepoSnapshot} 盖指纹；任何字段错误都以 RepoError 拒绝。
+ */
+export function assertRepoContent(
   value: unknown,
-  options: SnapshotValidationOptions = {},
-): asserts value is RepoSnapshot {
+): asserts value is RepoSealContent {
   if (!isPlainObject(value)) {
     throw new RepoError("RepoSnapshot 必须是对象");
   }
@@ -74,10 +82,6 @@ export function assertRepoSnapshot(
     assertObjectField(unit, "data", `payload[${index}].data`);
   });
 
-  const algodata = value["algodata"];
-  if (!Array.isArray(algodata)) {
-    throw new RepoError("RepoSnapshot.algodata 必须是数组");
-  }
   const puzzles = value["puzzles"];
   if (!Array.isArray(puzzles)) {
     throw new RepoError("RepoSnapshot.puzzles 必须是数组");
@@ -112,7 +116,20 @@ export function assertRepoSnapshot(
       );
     }
   }
+}
 
+/** 校验完整快照：内容 + algodata + contentHash（可选重算比对） */
+export function assertRepoSnapshot(
+  value: unknown,
+  options: SnapshotValidationOptions = {},
+): asserts value is RepoSnapshot {
+  assertRepoContent(value);
+  const record = value as unknown as Record<string, unknown>;
+
+  const algodata = record["algodata"];
+  if (!Array.isArray(algodata)) {
+    throw new RepoError("RepoSnapshot.algodata 必须是数组");
+  }
   const algodataIdents = new Set<string>();
   algodata.forEach((entry, index) => {
     if (!Array.isArray(entry) || entry.length !== 2) {
@@ -131,7 +148,7 @@ export function assertRepoSnapshot(
     }
   });
 
-  const contentHash = value["contentHash"];
+  const contentHash = record["contentHash"];
   if (!isContentHash(contentHash)) {
     throw new RepoError("RepoSnapshot.contentHash 缺失或格式非法");
   }
@@ -145,6 +162,31 @@ export function assertRepoSnapshot(
       );
     }
   }
+}
+
+/**
+ * 把宿主构造的内容 JSON 文本解码、校验并盖指纹
+ *
+ * 输入只认内容字段（formatVersion / manifest / typedef / schedule / payload /
+ * puzzles / 可选 materials）；`algodata` 与 `contentHash` 即使出现也一律忽略
+ * （algodata 是用户状态，不属于内容；指纹由内核重算）。返回快照的 algodata 为
+ * 空数组，宿主用返回的 contentHash 作为学习进度命名空间。
+ */
+export function sealRepoContentText(text: string): RepoSnapshot {
+  const value = decodeText(text);
+  assertRepoContent(value);
+  const content: RepoSealContent = {
+    formatVersion: value.formatVersion,
+    manifest: value.manifest,
+    typedef: value.typedef,
+    schedule: value.schedule,
+    payload: value.payload,
+    puzzles: value.puzzles,
+  };
+  if (value.materials !== undefined) {
+    content.materials = value.materials;
+  }
+  return sealRepoSnapshot({ ...content, algodata: [] });
 }
 
 /**

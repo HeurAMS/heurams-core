@@ -28,7 +28,9 @@ import { findLegacyTemplate } from "./legacy_guard.ts";
 import { UnsupportedTemplateError } from "./migrate_templates.ts";
 import {
   decodeRepoSnapshot,
+  decodeRepoSnapshotText,
   encodeRepoSnapshot,
+  sealRepoContentText,
   sealRepoSnapshot,
 } from "./snapshot.ts";
 import {
@@ -806,4 +808,79 @@ Deno.test({
       await Deno.remove(root, { recursive: true });
     }
   },
+});
+// ============================================================================
+// sealRepoContentText：宿主动态内容（日记等预置单元集）→ 校验 + 盖指纹
+// ============================================================================
+
+/** 最小可用的日记内容（不含 contentHash / algodata） */
+function journalSealContent(): Record<string, unknown> {
+  return {
+    formatVersion: REPO_FORMAT_VERSION,
+    manifest: {
+      format_version: REPO_FORMAT_VERSION,
+      package: "journal",
+      title: "日记",
+    },
+    typedef: {
+      common: {
+        delimiter: "/",
+        puzzles: {
+          DiaryRecall: {
+            __origin__: "recognition",
+            primary: 'lisp:(get payload "prompt")',
+            secondary: [],
+            top_dim: [],
+            __hint__: 'lisp:(get payload "body")',
+          },
+        },
+      },
+    },
+    schedule: {
+      schedule: ["quick_review", "recognition", "final_review"],
+      routes: {
+        quick_review: [["DiaryRecall", "1.0"]],
+        recognition: [["DiaryRecall", "1.0"]],
+        final_review: [],
+      },
+    },
+    payload: [{
+      ident: "diary/001",
+      data: { prompt: "2026-11-20", body: "今天写了一条日记" },
+    }],
+    puzzles: [],
+  };
+}
+
+Deno.test("sealRepoContentText: 宿主内容盖指纹后可严格校验解码", () => {
+  const snapshot = sealRepoContentText(JSON.stringify(journalSealContent()));
+  assertEquals(snapshot.formatVersion, REPO_FORMAT_VERSION);
+  assert(snapshot.contentHash.startsWith("sha256:"));
+  assertEquals(snapshot.algodata, []);
+  // 与 computeRepoContentHash 同源：verifyContentHash: true 必须通过
+  const decoded = decodeRepoSnapshotText(
+    new TextDecoder().decode(encodeRepoSnapshot(snapshot)),
+    { verifyContentHash: true },
+  );
+  assertEquals(decoded.contentHash, snapshot.contentHash);
+});
+
+Deno.test("sealRepoContentText: 忽略 algodata/contentHash，非法内容拒绝", () => {
+  const base = journalSealContent();
+  const clean = sealRepoContentText(JSON.stringify(base));
+  const polluted = { ...base } as Record<string, unknown>;
+  polluted["algodata"] = [["ghost", { is_activated: 1 }]];
+  polluted["contentHash"] = "sha256:" + "0".repeat(64);
+  const sealed = sealRepoContentText(JSON.stringify(polluted));
+  assertEquals(sealed.contentHash, clean.contentHash);
+  assertEquals(sealed.algodata, []);
+
+  assertThrows(
+    () => sealRepoContentText(JSON.stringify({ formatVersion: 2 })),
+    RepoError,
+  );
+  assertThrows(
+    () => sealRepoContentText("not json"),
+    Error,
+  );
 });

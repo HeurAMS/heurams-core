@@ -85,6 +85,7 @@ import {
 import {
   decodeRepoSnapshotText,
   encodeRepoSnapshot,
+  sealRepoContentText,
 } from "../repo/snapshot.ts";
 import { assertRepoIdentity } from "../repo/session.ts";
 import {
@@ -1120,6 +1121,15 @@ const bridge = {
     return wrapAs(BRIDGE_ERROR.BAD_REPO, () => {
       const snapshot = decodeSnapshot(snapshotJson);
       return ok({ snapshot: decoder.decode(encodeRepoSnapshot(snapshot)) });
+    });
+  },
+  sealRepo(repoContentJson: string): string {
+    return wrapAs(BRIDGE_ERROR.BAD_REPO, () => {
+      const snapshot = sealRepoContentText(repoContentJson);
+      return ok({
+        snapshot: decoder.decode(encodeRepoSnapshot(snapshot)),
+        contentHash: snapshot.contentHash,
+      });
     });
   },
 };
