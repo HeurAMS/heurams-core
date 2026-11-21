@@ -221,8 +221,10 @@ export const BRIDGE_PROTOCOL_SCHEMA: BridgeProtocolSchema = {
         { name: "algodataJson", type: "string", optional: true },
         { name: "limit", type: "number", optional: true },
       ],
-      returns: "CoreOverview {plan, stats, algorithms, entries, load}",
-      summary: "管理 / 统计 / 账户页数据源（entries 默认上限 500）",
+      returns:
+        "CoreOverview {plan, stats, algorithms, entries, entriesTotal, load}",
+      summary:
+        "管理 / 统计 / 账户页数据源（entries 默认上限 500，entriesTotal 为全量条目数，可判断截断）",
       debug: false,
     },
     {

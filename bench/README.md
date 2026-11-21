@@ -175,6 +175,11 @@ deno run --allow-read bench/summarize_results.ts \
   字符串引用走 Lisp 谜题库；单题失败只计数不中断。
 - `algodata_roundtrip_ms`：`encodeAlgodataFile → decodeAlgodataFile` 一次（含 `$num` 特殊数字标签）。
 - `electron_revise_ms`：`Electron.revise` 循环，每次采样 1000 次（`iterations*200`，至少 1000）。
+- `bridge_*_ms`（ISS-033）：直接把 `src/heurams/bridge/main.ts` 打进 bench bundle，
+  用宿主真实边界（repoJson 文本 + configJson 文本进、envelope JSON 出）测
+  plan / overview / createSession / debugRate（答题上报，含 algodata+session 导出）
+  / snapshot。host 侧 `heur bench check` 用绝对预算拦截「退回全量物化 / 重复解码」
+  这类数量级退化；QuickJS 只做对照、不进门禁。
 - `algorithm_revise_ms`：**每个算法单独计时**。SM-2/NSP-0/FSRS 每次采样
   `max(1000, iterations*200)` 次 revise；SM-15M 每次 revise 都要重建 20×20
   遗忘曲线矩阵 + O-Factor 回归，单次代价是其它算法数百倍，因此每次采样只用

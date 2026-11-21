@@ -64,6 +64,7 @@ import {
   type Atom,
   type Clock,
   createLispiteExpander,
+  type Electron,
   type Rating,
 } from "../models/particles/mod.ts";
 import { PuzzleLibrary } from "../puzzles/library.ts";
@@ -76,7 +77,6 @@ import {
   parseProgram,
 } from "../lispite/index.ts";
 import { createSeed } from "../puzzles/rng.ts";
-import { atomsFromRepo } from "../repo/assemble.ts";
 import {
   type AtomSummary,
   materializeAtoms,
@@ -93,8 +93,8 @@ import {
   type AlgodataEntry,
   RepoError,
   type RepoSnapshot,
+  type RepoUnit,
 } from "../repo/types.ts";
-import { assertRepoSnapshot } from "../repo/snapshot.ts";
 import {
   materialIndexFromSnapshot,
   type MaterialRef,
@@ -119,9 +119,17 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 interface RunningSession {
   repo: RepoSnapshot;
   config: LearningConfig;
+  /**
+   * 全部内容的轻量摘要（选材 / 计划计数用）。
+   *
+   * 会话开始时把「选中原子」的 electron 换成会话里真实原子（同一份 algodata
+   * 对象写穿），之后提交/评分只在摘要上重算计数，不再重复构造 950 个
+   * Electron（ISS-023）。
+   */
+  summaries: AtomSummary[];
   session: {
     repo: RepoSnapshot;
-    atoms: ReturnType<typeof atomsFromRepo>;
+    atoms: Atom[];
     machine: LearningMachine;
   };
   /** 当前排程摘要；提交/评分/重置后更新，state 读取不再重算。 */
@@ -130,6 +138,30 @@ interface RunningSession {
 
 const sessions = new Map<string, RunningSession>();
 let nextHandle = 1;
+
+let cachedRepoText: string | null = null;
+let cachedRepoContent: RepoSnapshot | null = null;
+
+/**
+ * 最近一次解码的 repo 内容骨架（payload/typedef/schedule/puzzles 只读）。
+ *
+ * 宿主每次桥调用都传同一份 repoJson 文本（随包常量）；在 QuickJS/Worker 里
+ * 重复 JSON.parse 整包是可感成本。这里只缓存内容、不缓存 algodata：每次调用
+ * 返回浅拷贝 + 全新 algodata 数组，既避免重复解码，也保证用户状态写穿不会
+ * 污染缓存或跨调用泄漏。
+ */
+function repoForCall(cached: RepoSnapshot): RepoSnapshot {
+  // 快照里自带的 algodata（测试/外部内容包可能内嵌）也要每次调用独立一份：
+  // 会话写穿会改这些记录对象，不能共享缓存。真实客户端通常单独传 algodata，
+  // 这里 algodata 为空，没有额外拷贝成本。
+  const algodata = cached.algodata.length === 0
+    ? []
+    : cached.algodata.map((entry): AlgodataEntry => [
+      entry[0],
+      structuredClone(entry[1]),
+    ]);
+  return { ...cached, algodata };
+}
 let replInterpreter: Lispite | null = null;
 
 const LISP_REPL_HELP = [
@@ -337,10 +369,18 @@ function decodeSnapshot(repoJson: string): RepoSnapshot {
   if (typeof repoJson !== "string" || repoJson.length === 0) {
     throw new BridgeError(BRIDGE_ERROR.BAD_REPO, "缺少 repo snapshot JSON");
   }
+  if (cachedRepoText === repoJson && cachedRepoContent !== null) {
+    return repoForCall(cachedRepoContent);
+  }
   try {
     // 移动端内容包来自随包资产，指纹在打包时已校验；启动时不再为每次
     // 解码重算全量内容 SHA-256，也免去 UTF-8 编解码往返。
-    return decodeRepoSnapshotText(repoJson, { verifyContentHash: false });
+    const snapshot = decodeRepoSnapshotText(repoJson, {
+      verifyContentHash: false,
+    });
+    cachedRepoText = repoJson;
+    cachedRepoContent = snapshot;
+    return repoForCall(snapshot);
   } catch (cause) {
     throw new BridgeError(
       BRIDGE_ERROR.BAD_REPO,
@@ -528,10 +568,8 @@ function loadRepoInputs(
   const repo = decodeSnapshot(repoJson);
   const algodata = decodeAlgodata(algodataJson);
   if (algodata !== null) {
+    // 同 createSessionInternal：algodata 已在 decodeAlgodata 校验，不重复全量 assert。
     repo.algodata = algodata;
-    // 与 decodeSnapshot / createSessionInternal 一致：algodata 注入只改用户状态，
-    // 不该在每次 plan/overview 时重算全量内容指纹（QuickJS 上代价明显）。
-    assertRepoSnapshot(repo, { verifyContentHash: false });
   }
   return { repo, config };
 }
@@ -550,23 +588,34 @@ function selectionOptions(config: LearningConfig): SelectionOptions {
   return resolveSelectionOptions(config);
 }
 
-type Assembled = {
-  allAtoms: ReturnType<typeof atomsFromRepo>;
-  selection: ReturnType<typeof selectAtoms>;
-  selected: ReturnType<typeof atomsFromRepo>;
-  plan: JsonObject;
-};
+/** 把摘要里被选中原子的 electron 换成会话真实原子（同一份 algodata，写穿可见） */
+function bindSummariesToAtoms(
+  summaries: AtomSummary[],
+  atoms: readonly Atom[],
+): void {
+  if (atoms.length === 0) return;
+  const byIdent = new Map<string, Atom>(
+    atoms.map((atom) => [atom.ident, atom]),
+  );
+  for (let index = 0; index < summaries.length; index += 1) {
+    const atom = byIdent.get(summaries[index].ident);
+    if (atom === undefined) continue;
+    summaries[index] = {
+      ident: atom.ident,
+      electron: atom.electron,
+      isActivated: () => atom.electron.isActivated(),
+      isDue: () => atom.electron.isDue(),
+    };
+  }
+}
 
-/** 组装一次内容并算出选材/排程；createSession/overview 共用。 */
-function assemble(repo: RepoSnapshot, config: LearningConfig): Assembled {
-  const allAtoms = atomsFromRepo(repo, assemblyOptions(config));
-  const selection = selectAtoms(allAtoms, selectionOptions(config));
-  return {
-    allAtoms,
-    selection,
-    selected: selection.selected,
-    plan: planFromSelection(allAtoms, selection, config),
-  };
+/** 用摘要重算排程（O(950) 纯 JS 计数，不构造 Electron，也不展开内容） */
+function planFromSummaries(running: RunningSession): JsonObject {
+  const selection = selectAtoms(
+    running.summaries,
+    selectionOptions(running.config),
+  );
+  return planFromSelection(running.summaries, selection, running.config);
 }
 
 type SummaryPrepared = {
@@ -700,10 +749,10 @@ function reviewCountFromRecord(data: JsonObject): number | null {
  * 优先当前算法记录；旧数据迁移后当前记录可能没有计数字段，再按 algodata 里
  * 其它算法记录兜底，都没有就记 0——绝不因为字段缺失抛错。
  */
-function reviewCountOf(atom: Atom): number {
-  const active = reviewCountFromRecord(atom.electron.data);
+function reviewCountOfElectron(electron: Electron): number {
+  const active = reviewCountFromRecord(electron.data);
   if (active !== null) return active;
-  for (const record of Object.values(atom.electron.algodata)) {
+  for (const record of Object.values(electron.algodata)) {
     if (!isJsonObject(record)) continue;
     const count = reviewCountFromRecord(record);
     if (count !== null) return count;
@@ -767,22 +816,105 @@ function overviewEntryOf(atom: Atom, today: number): JsonObject {
   };
 }
 
+/** 从 overview entry 读取的内容字段（与展开后的 atom.content 对齐） */
+const OVERVIEW_ENTRY_FIELDS = ["content", "note", "translation"] as const;
+
+/** common（typedef 公共层）覆盖了条目字段时，payload 原样值不再等于展开结果 */
+function commonOverridesEntryFields(common: JsonObject): boolean {
+  return OVERVIEW_ENTRY_FIELDS.some((key) => common[key] !== undefined);
+}
+
+/** payload 原样字段里是否仍有 Lispite 模板（有则该单元必须走物化） */
+function rawEntryNeedsExpansion(data: JsonObject): boolean {
+  for (const key of OVERVIEW_ENTRY_FIELDS) {
+    const value = data[key];
+    if (typeof value === "string") {
+      if (value.startsWith("lisp:")) return true;
+    } else if (Array.isArray(value)) {
+      for (const item of value) {
+        if (typeof item === "string" && item.startsWith("lisp:")) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** 条目状态：与 overviewEntryOf 一致的 fresh/due/learned */
+function overviewStateOf(atom: {
+  isActivated(): boolean;
+  isDue(): boolean;
+}): string {
+  return !atom.isActivated() ? "fresh" : atom.isDue() ? "due" : "learned";
+}
+
+/** nextDate / intervalDays 派生（Infinity / 非法 daystamp 归一成 null） */
+function entryScheduleFields(
+  electron: Electron,
+  today: number,
+): { nextDate: number | null; intervalDays: number | null } {
+  const nextDate = finiteDaystamp(electron.nextDate());
+  return {
+    nextDate,
+    intervalDays: nextDate === null ? null : Math.max(0, nextDate - today),
+  };
+}
+
+/**
+ * 从 payload 原样字段构造 overview entry（快速路径）
+ *
+ * 与 overviewEntryOf 读取同一批字段；调用方保证 common 没有覆盖条目字段、
+ * 且该单元没有 Lispite 模板。cngk-t 950 条全部走这条路径（ISS-021）。
+ */
+function rawOverviewEntryOf(
+  unit: RepoUnit,
+  summary: AtomSummary,
+  today: number,
+): JsonObject {
+  const data = unit.data;
+  const rawText = data["content"];
+  const text = typeof rawText === "string" ? rawText : unit.ident;
+
+  const rawNote = data["note"];
+  let note = "";
+  if (typeof rawNote === "string") {
+    note = rawNote;
+  } else if (Array.isArray(rawNote)) {
+    const first = rawNote[0];
+    if (typeof first === "string") note = first;
+  }
+
+  const rawTranslation = data["translation"];
+  const translation = typeof rawTranslation === "string" ? rawTranslation : "";
+  return {
+    ident: unit.ident,
+    text,
+    state: overviewStateOf(summary),
+    ...entryScheduleFields(summary.electron, today),
+    note,
+    translation,
+  };
+}
+
 /**
  * overview 数据：页面用的真实条目 + 统计 + 14 天负荷
  *
- * stats/load 永远基于全部 atoms；只有 entries 受 limit 截断。
+ * stats/load/plan 只用轻量摘要（Electron 状态），entries 只读 payload 前 limit
+ * 条的展示字段；只有 common 覆盖条目字段、或字段里仍有 Lispite 模板的个别
+ * 单元才物化（ISS-021：原来 950 条全量展开，实测 150–193ms）。
  */
 function overviewOf(
   repo: RepoSnapshot,
   config: LearningConfig,
   limitValue: number | null | undefined,
 ): JsonObject {
-  const { allAtoms: atoms, selection, plan } = assemble(repo, config);
   const today = clock.daystamp();
+  const { summaries, selection, plan } = prepareSummary(repo, config);
 
   const freshItems = selection.fresh.length;
   let reviewCount = 0;
-  for (const atom of atoms) reviewCount += reviewCountOf(atom);
+  for (const summary of summaries) {
+    reviewCount += reviewCountOfElectron(summary.electron);
+  }
 
   const load: { dayOffset: number; due: number; newItems: number }[] = [];
   for (let dayOffset = 0; dayOffset < OVERVIEW_LOAD_DAYS; dayOffset++) {
@@ -792,9 +924,9 @@ function overviewOf(
       newItems: dayOffset === 0 ? Math.min(freshItems, config.scheduledNew) : 0,
     });
   }
-  for (const atom of atoms) {
-    if (!atom.isActivated()) continue;
-    const nextDate = finiteDaystamp(atom.electron.nextDate());
+  for (const summary of summaries) {
+    if (!summary.isActivated()) continue;
+    const nextDate = finiteDaystamp(summary.electron.nextDate());
     if (nextDate === null) continue;
     // 脏数据里 next_date 可能是小数：向下取整后再落桶，避免越界
     const offset = Math.max(0, Math.floor(nextDate - today));
@@ -802,15 +934,37 @@ function overviewOf(
     load[offset].due += 1;
   }
 
-  const limit = normalizeOverviewLimit(limitValue, atoms.length);
-  const entries = atoms.slice(0, limit).map((atom) =>
-    overviewEntryOf(atom, today)
-  );
+  const limit = normalizeOverviewLimit(limitValue, repo.payload.length);
+  const units = repo.payload.slice(0, limit);
+  const common = repo.typedef["common"];
+  const useRaw = isJsonObject(common) && !commonOverridesEntryFields(common);
+  const entries: JsonObject[] = [];
+  const pending: number[] = [];
+  for (let index = 0; index < units.length; index += 1) {
+    const unit = units[index];
+    if (useRaw && !rawEntryNeedsExpansion(unit.data)) {
+      entries.push(rawOverviewEntryOf(unit, summaries[index], today));
+    } else {
+      entries.push({});
+      pending.push(index);
+    }
+  }
+  if (pending.length > 0) {
+    const idents = pending.map((index) => units[index].ident);
+    const atoms = materializeAtoms(repo, assemblyOptions(config), idents);
+    const byIdent = new Map(atoms.map((atom) => [atom.ident, atom]));
+    for (const index of pending) {
+      const atom = byIdent.get(units[index].ident);
+      entries[index] = atom === undefined
+        ? rawOverviewEntryOf(units[index], summaries[index], today)
+        : overviewEntryOf(atom, today);
+    }
+  }
 
   return {
     plan: plan as unknown as JsonValue,
     stats: {
-      totalItems: atoms.length,
+      totalItems: summaries.length,
       activatedItems: selection.due.length + selection.notDue.length,
       dueItems: selection.due.length,
       freshItems,
@@ -819,6 +973,7 @@ function overviewOf(
     },
     algorithms: createDefaultAlgorithmRegistry().names(),
     entries,
+    entriesTotal: repo.payload.length,
     load: load as unknown as JsonValue,
   };
 }
@@ -871,11 +1026,9 @@ function createSessionInternal(
   const repo = decodeSnapshot(repoJson);
   const algodata = decodeAlgodata(algodataJson);
   if (algodata !== null) {
+    // algodata 已由 decodeAlgodata 单独校验；内容包由 decodeSnapshot 校验过，
+    // 这里不再重复全量 assert（旧实现每次桥调用都多走一遍 950 条校验）。
     repo.algodata = algodata;
-    contextAs(
-      BRIDGE_ERROR.BAD_REPO,
-      () => assertRepoSnapshot(repo, { verifyContentHash: false }),
-    );
   }
 
   // prepareSummary 只读 algodata 记录（内容包已校验）→ 损坏归 BAD_ALGODATA；
@@ -892,10 +1045,12 @@ function createSessionInternal(
     )
     : restoreSession(repo, config, sessionJson);
 
+  bindSummariesToAtoms(prepared.summaries, session.atoms);
   const handle = handleFor();
   const running: RunningSession = {
     repo,
     config,
+    summaries: prepared.summaries,
     session,
     plan: prepared.plan,
   };
@@ -968,10 +1123,7 @@ function submitInternal(handle: string, interactionJson: string): string {
   );
   // 重新从 repo.algodata（含本次写穿）做一次轻量摘要，保证 PLAN 数字不过期。
   // summarizeRepo/materializeAtoms 是两批 Electron，不能复用旧摘要。
-  running.plan = contextAs(
-    BRIDGE_ERROR.BAD_ALGODATA,
-    () => prepareSummary(running.repo, running.config),
-  ).plan;
+  running.plan = planFromSummaries(running);
   return ok({
     outcome,
     state: stateOf(running),
@@ -989,10 +1141,7 @@ function debugRateInternal(handle: string, ratingValue: unknown): string {
     BRIDGE_ERROR.BAD_INTERACTION,
     () => running.session.machine.report(rating),
   );
-  running.plan = contextAs(
-    BRIDGE_ERROR.BAD_ALGODATA,
-    () => prepareSummary(running.repo, running.config),
-  ).plan;
+  running.plan = planFromSummaries(running);
   return ok({
     rating,
     state: stateOf(running),
@@ -1041,10 +1190,13 @@ function resetInternal(handle: string): string {
     BRIDGE_ERROR.BAD_ALGODATA,
     () => prepareSummary(running.repo, running.config),
   );
-  running.session = contextAs(
+  const session = contextAs(
     BRIDGE_ERROR.BAD_REPO,
     () => startSession(running.repo, running.config, prepared),
   );
+  bindSummariesToAtoms(prepared.summaries, session.atoms);
+  running.session = session;
+  running.summaries = prepared.summaries;
   running.plan = prepared.plan;
   return ok({
     handle,

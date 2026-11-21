@@ -76,6 +76,29 @@ globalThis.HeurAMSBenchDriver = (function () {
     return { median: median(samples), samples: samples, result: lastResult };
   }
 
+  /**
+   * 与 {@link measure} 相同，但每次采样后调用 cleanup(input, result)（不计时）。
+   *
+   * bridge 的 createSession 会分配会话句柄，必须在计时区外释放，否则 handle
+   * 泄漏会污染后续采样与内存。
+   */
+  function measureWithCleanup(setup, fn, cleanup, iterations) {
+    var warmInput = setup();
+    var warmResult = fn(warmInput);
+    cleanup(warmInput, warmResult);
+    var samples = [];
+    var lastResult = warmResult;
+    for (var index = 0; index < iterations; index += 1) {
+      var input = setup();
+      var startedAt = now();
+      lastResult = fn(input);
+      var elapsed = now() - startedAt;
+      cleanup(input, lastResult);
+      samples.push(elapsed);
+    }
+    return { median: median(samples), samples: samples, result: lastResult };
+  }
+
   var now = null;
 
   function run(options) {
@@ -126,6 +149,11 @@ globalThis.HeurAMSBenchDriver = (function () {
       puzzle_materialize_ms: null,
       algodata_roundtrip_ms: null,
       electron_revise_ms: null,
+      bridge_plan_ms: null,
+      bridge_overview_ms: null,
+      bridge_create_session_ms: null,
+      bridge_answer_ms: null,
+      bridge_snapshot_ms: null,
       algorithm_revise_ms: {
         "SM-2": null,
         "NSP-0": null,
@@ -245,6 +273,90 @@ globalThis.HeurAMSBenchDriver = (function () {
       })(algorithms[index]);
     }
 
+    // --- 11. bridge 同步调用路径（宿主真实边界：JSON 文本进、envelope 出） ---
+    function runBridgeMetric(name, setup, fn, cleanup) {
+      if (typeof Bench.bridgePlan !== "function" || !globalThis.HeurAMS) {
+        warnings.push(name + " 跳过: bridge API 不可用");
+        return;
+      }
+      try {
+        var outcome = measureWithCleanup(setup, fn, cleanup, iterations);
+        metrics[name] = outcome.median;
+        samples[name] = outcome.samples;
+        results[name] = outcome.result;
+      } catch (error) {
+        metrics[name] = null;
+        samples[name] = [];
+        results[name] = null;
+        warnings.push(
+          name + " 失败: " +
+            (error instanceof Error ? error.message : String(error)),
+        );
+      }
+    }
+    function disposeCreated(input, result) {
+      var handle = input && input.handle
+        ? input.handle
+        : (result && result.handle ? result.handle : null);
+      if (handle) Bench.bridgeDispose(handle);
+    }
+    function noopCleanup() {}
+    runBridgeMetric(
+      "bridge_plan_ms",
+      function () {
+        return null;
+      },
+      function () {
+        return Bench.bridgePlan(options.repoText, options.configText);
+      },
+      noopCleanup,
+    );
+    runBridgeMetric(
+      "bridge_overview_ms",
+      function () {
+        return null;
+      },
+      function () {
+        return Bench.bridgeOverview(options.repoText, options.configText, 500);
+      },
+      noopCleanup,
+    );
+    runBridgeMetric(
+      "bridge_create_session_ms",
+      function () {
+        return null;
+      },
+      function () {
+        return Bench.bridgeCreateSession(options.repoText, options.configText);
+      },
+      disposeCreated,
+    );
+    runBridgeMetric(
+      "bridge_answer_ms",
+      function () {
+        return Bench.bridgeCreateSession(options.repoText, options.configText);
+      },
+      function (created) {
+        if (!created || !created.handle) {
+          throw new Error("bridge createSession 没有 handle");
+        }
+        return Bench.bridgeAnswer(created.handle);
+      },
+      disposeCreated,
+    );
+    runBridgeMetric(
+      "bridge_snapshot_ms",
+      function () {
+        return Bench.bridgeCreateSession(options.repoText, options.configText);
+      },
+      function (created) {
+        if (!created || !created.handle) {
+          throw new Error("bridge createSession 没有 handle");
+        }
+        return Bench.bridgeSnapshot(created.handle);
+      },
+      disposeCreated,
+    );
     // --- sanity check：所有计数自洽才说明这一轮跑的是真逻辑 ---
     var checks = [];
     function check(label, actual, expected) {
@@ -321,6 +433,38 @@ globalThis.HeurAMSBenchDriver = (function () {
         );
       }
     }
+    var bridgePlan = results.bridge_plan_ms;
+    if (bridgePlan) check("bridge.plan.ok", bridgePlan.ok, true);
+    var bridgeOverview = results.bridge_overview_ms;
+    if (bridgeOverview) {
+      check("bridge.overview.ok", bridgeOverview.ok, true);
+      check(
+        "bridge.overview.entriesTotal",
+        bridgeOverview.entriesTotal,
+        expectedEntries,
+      );
+      if (bridgeOverview.entries > 500) {
+        warnings.push("bridge.overview.entries 超过默认 limit 500");
+      }
+    }
+    var bridgeCreate = results.bridge_create_session_ms;
+    if (bridgeCreate) {
+      check("bridge.createSession.ok", bridgeCreate.ok, true);
+      check(
+        "bridge.createSession.handle",
+        typeof bridgeCreate.handle === "string" && bridgeCreate.handle.length > 0,
+        true,
+      );
+    }
+    var bridgeAnswer = results.bridge_answer_ms;
+    if (bridgeAnswer) {
+      check("bridge.answer.ok", bridgeAnswer.ok, true);
+      if (!(bridgeAnswer.bytes > 0)) {
+        warnings.push("bridge.answer.bytes 应 > 0");
+      }
+    }
+    var bridgeSnapshot = results.bridge_snapshot_ms;
+    if (bridgeSnapshot) check("bridge.snapshot.ok", bridgeSnapshot.ok, true);
     for (var checkIndex = 0; checkIndex < checks.length; checkIndex += 1) {
       if (!checks[checkIndex].ok) {
         warnings.push(
@@ -357,6 +501,11 @@ globalThis.HeurAMSBenchDriver = (function () {
         puzzles: puzzles,
         roundtrip: roundtrip,
         electron: electron,
+        bridgePlan: results.bridge_plan_ms,
+        bridgeOverview: results.bridge_overview_ms,
+        bridgeCreateSession: results.bridge_create_session_ms,
+        bridgeAnswer: results.bridge_answer_ms,
+        bridgeSnapshot: results.bridge_snapshot_ms,
       },
     };
   }

@@ -23,6 +23,7 @@
 
 // QuickJS/精简运行时 polyfill 必须最先求值：json_codec 在模块顶层就 new TextEncoder()。
 import "../src/heurams/bridge/polyfills.ts";
+import "../src/heurams/bridge/main.ts";
 
 import {
   decodeText,
@@ -522,6 +523,102 @@ function algodataJsonRoundtrip(repoJson: RepoInput): JsonObject {
 }
 
 // ---------------------------------------------------------------------------
+// 7. bridge 同步调用路径（宿主真实边界：JSON 文本进、envelope 出）
+// ---------------------------------------------------------------------------
+
+/** 桥对象（bridge/main.ts 挂到 globalThis；bench 里只用于性能回归门禁） */
+interface BridgeApi {
+  plan(repoJson: string, configJson?: string | null): string;
+  overview(
+    repoJson: string,
+    configJson: string | null | undefined,
+    algodataJson: string | null | undefined,
+    limit?: number | null,
+  ): string;
+  createSession(
+    repoJson: string,
+    configJson?: string | null,
+    sessionJson?: string | null,
+    algodataJson?: string | null,
+    seed?: string | null,
+  ): string;
+  debugRate(handle: string, rating: number): string;
+  snapshot(handle: string): string;
+  dispose(handle: string): string;
+}
+
+const bridgeApi = (globalThis as unknown as { HeurAMS: BridgeApi }).HeurAMS;
+
+/** 解析 envelope，只保留健全性判断与字节数（不把大对象带进结果） */
+function bridgeEnvelope(raw: string): JsonObject {
+  const parsed = JSON.parse(raw) as JsonObject;
+  const error = parsed["error"];
+  return {
+    ok: parsed["ok"] === true,
+    code: isJsonObject(error) && typeof error["code"] === "string"
+      ? error["code"]
+      : null,
+    bytes: raw.length,
+  };
+}
+
+function bridgePlan(repoJson: string, configJson?: string): JsonObject {
+  return bridgeEnvelope(bridgeApi.plan(repoJson, configJson));
+}
+
+function bridgeOverview(
+  repoJson: string,
+  configJson?: string,
+  limit = 500,
+): JsonObject {
+  const raw = bridgeApi.overview(repoJson, configJson, null, limit);
+  const summary = bridgeEnvelope(raw);
+  const data = (JSON.parse(raw) as JsonObject)["data"];
+  if (isJsonObject(data)) {
+    const entries = data["entries"];
+    summary["entries"] = Array.isArray(entries) ? entries.length : 0;
+    summary["entriesTotal"] = typeof data["entriesTotal"] === "number"
+      ? data["entriesTotal"]
+      : null;
+  }
+  return summary;
+}
+
+function bridgeCreateSession(
+  repoJson: string,
+  configJson?: string,
+): JsonObject {
+  const raw = bridgeApi.createSession(
+    repoJson,
+    configJson,
+    null,
+    null,
+    "bridge-bench-seed",
+  );
+  const summary = bridgeEnvelope(raw);
+  const data = (JSON.parse(raw) as JsonObject)["data"];
+  summary["handle"] = isJsonObject(data) &&
+      typeof data["handle"] === "string"
+    ? data["handle"]
+    : null;
+  return summary;
+}
+
+function bridgeAnswer(handle: string, rating = 4): JsonObject {
+  return bridgeEnvelope(bridgeApi.debugRate(handle, rating));
+}
+
+function bridgeSnapshot(handle: string): JsonObject {
+  return bridgeEnvelope(bridgeApi.snapshot(handle));
+}
+
+function bridgeDispose(handle: string): void {
+  if (typeof handle === "string" && handle.length > 0) {
+    bridgeApi.dispose(handle);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 挂到 globalThis（不导出 ES module 符号，QuickJS 可直接 eval）
 // ---------------------------------------------------------------------------
 
@@ -544,6 +641,12 @@ const bench = {
   algorithmRevise,
   electronRevise,
   algodataJsonRoundtrip,
+  bridgePlan,
+  bridgeOverview,
+  bridgeCreateSession,
+  bridgeAnswer,
+  bridgeSnapshot,
+  bridgeDispose,
 };
 
 (globalThis as unknown as { HeurAMSBench: typeof bench }).HeurAMSBench = bench;

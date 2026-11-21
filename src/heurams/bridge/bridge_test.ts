@@ -173,6 +173,33 @@ Deno.test("bridge: plan 返回选材统计", () => {
   assertEquals(data["selectedItems"], 1);
 });
 
+Deno.test("bridge: 同一份 repoJson 多次调用不复用/污染 algodata（解码缓存安全）", () => {
+  const repoJson = overviewFixture();
+  const baseline = parse(bridge.plan(repoJson, OVERVIEW_CONFIG));
+  const overviewBefore = parse(bridge.overview(repoJson, OVERVIEW_CONFIG));
+
+  // 建会话并推进（写穿 session 内的 algodata）后，后续 plan/overview 必须与首调一致。
+  const created = parse(
+    bridge.createSession(repoJson, OVERVIEW_CONFIG, null, null, "cache-seed"),
+  );
+  assertEquals(created["ok"], true);
+  const handle =
+    (created["data"] as Record<string, unknown>)["handle"] as string;
+  const rated = parse(bridge.debugRate(handle, 5));
+  assertEquals(rated["ok"], true);
+  const snapshot = parse(bridge.snapshot(handle))["data"] as Record<
+    string,
+    unknown
+  >;
+  assert(snapshot["algodata"] !== "[]");
+  bridge.dispose(handle);
+
+  assertEquals(parse(bridge.plan(repoJson, OVERVIEW_CONFIG)), baseline);
+  assertEquals(
+    parse(bridge.overview(repoJson, OVERVIEW_CONFIG))["data"],
+    overviewBefore["data"],
+  );
+});
 Deno.test("bridge: create → submit → snapshot → restore", () => {
   const created = parse(
     bridge.createSession(sampleRepoJson(), CONFIG, null, null, "seed-1"),
@@ -1249,6 +1276,8 @@ Deno.test("bridge: overview 返回 plan/stats/load", () => {
     reviewCount: 8,
   });
   assertEquals(data["algorithms"], ["SM-2", "NSP-0", "SM-15M", "FSRS"]);
+  // entriesTotal 是截断前的全量条目数（ISS-024）。
+  assertEquals(data["entriesTotal"], 4);
 
   const load = data["load"] as Array<{
     dayOffset: number;
