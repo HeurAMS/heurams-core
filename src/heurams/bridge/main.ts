@@ -83,6 +83,7 @@ import {
   summarizeRepo,
 } from "../efficiency/mod.ts";
 import {
+  assertAlgodataEntries,
   decodeRepoSnapshotText,
   encodeRepoSnapshot,
   sealRepoContentText,
@@ -319,6 +320,19 @@ function parseConfig(configJson: string | null | undefined): LearningConfig {
   }
 }
 
+/**
+ * 校验配置里的算法名存在
+ *
+ * 未知算法属于配置问题（宿主可回退默认配置后重试，BAD_CONFIG），不能和内容包
+ * 或用户状态损坏混在一起报 BAD_REPO。
+ */
+function requireAlgorithm(config: LearningConfig): void {
+  contextAs(
+    BRIDGE_ERROR.BAD_CONFIG,
+    () => createDefaultAlgorithmRegistry().require(config.algorithm),
+  );
+}
+
 function decodeSnapshot(repoJson: string): RepoSnapshot {
   if (typeof repoJson !== "string" || repoJson.length === 0) {
     throw new BridgeError(BRIDGE_ERROR.BAD_REPO, "缺少 repo snapshot JSON");
@@ -490,10 +504,10 @@ function decodeAlgodata(
   }
   try {
     const value = decodeText(algodataJson);
-    if (!Array.isArray(value)) {
-      throw new Error("algodata 必须是数组");
-    }
-    return value as AlgodataEntry[];
+    // 结构损坏（非二元组 / ident 重复 / data 非对象）必须在进入内容包校验前
+    // 拦下并归为 BAD_ALGODATA：客户端据此清空学习记录自愈，而不是当成内容包坏。
+    assertAlgodataEntries(value);
+    return value;
   } catch (cause) {
     throw new BridgeError(
       BRIDGE_ERROR.BAD_ALGODATA,
@@ -510,6 +524,7 @@ function loadRepoInputs(
   algodataJson: string | null | undefined,
 ): { repo: RepoSnapshot; config: LearningConfig } {
   const config = parseConfig(configJson);
+  requireAlgorithm(config);
   const repo = decodeSnapshot(repoJson);
   const algodata = decodeAlgodata(algodataJson);
   if (algodata !== null) {
@@ -852,6 +867,7 @@ function createSessionInternal(
   seed: string | null | undefined,
 ): string {
   const config = parseConfig(configJson);
+  requireAlgorithm(config);
   const repo = decodeSnapshot(repoJson);
   const algodata = decodeAlgodata(algodataJson);
   if (algodata !== null) {
@@ -862,8 +878,10 @@ function createSessionInternal(
     );
   }
 
+  // prepareSummary 只读 algodata 记录（内容包已校验）→ 损坏归 BAD_ALGODATA；
+  // 之后的物化/恢复才可能是内容或会话问题。
   const prepared = contextAs(
-    BRIDGE_ERROR.BAD_REPO,
+    BRIDGE_ERROR.BAD_ALGODATA,
     () => prepareSummary(repo, config),
   );
   const session = sessionJson === null || sessionJson === undefined ||
@@ -896,7 +914,13 @@ function getPlan(
   algodataJson: string | null | undefined,
 ): string {
   const { repo, config } = loadRepoInputs(repoJson, configJson, algodataJson);
-  return ok(planOf(repo, config));
+  // plan 只读内容 ident + algodata 记录；内容包已由 decodeSnapshot 校验过，
+  // 这里失败基本只可能是用户状态（algodata）损坏 → 可清档自愈。
+  const plan = contextAs(
+    BRIDGE_ERROR.BAD_ALGODATA,
+    () => planOf(repo, config),
+  );
+  return ok(plan);
 }
 
 function getOverview(
@@ -906,6 +930,9 @@ function getOverview(
   limit: number | null | undefined,
 ): string {
   const { repo, config } = loadRepoInputs(repoJson, configJson, algodataJson);
+  // overview 要物化 Atom（内容 + algodata）。先做一次轻量摘要校验，把 algodata
+  // 记录损坏从内容包错误里区分出来（前者宿主可清档自愈）。
+  contextAs(BRIDGE_ERROR.BAD_ALGODATA, () => prepareSummary(repo, config));
   return ok(overviewOf(repo, config, limit));
 }
 
@@ -941,13 +968,16 @@ function submitInternal(handle: string, interactionJson: string): string {
   );
   // 重新从 repo.algodata（含本次写穿）做一次轻量摘要，保证 PLAN 数字不过期。
   // summarizeRepo/materializeAtoms 是两批 Electron，不能复用旧摘要。
-  running.plan = prepareSummary(running.repo, running.config).plan;
+  running.plan = contextAs(
+    BRIDGE_ERROR.BAD_ALGODATA,
+    () => prepareSummary(running.repo, running.config),
+  ).plan;
   return ok({
     outcome,
     state: stateOf(running),
-    algodata: decoder.decode(
-      jsonCodec.encode(running.repo.algodata as never),
-    ),
+    // 会话快照随判分结果一起返回：宿主直接落盘即可，不必再调一次 snapshot
+    // 重复序列化同一份会话 + algodata。
+    ...snapshotTexts(running),
   });
 }
 
@@ -959,14 +989,40 @@ function debugRateInternal(handle: string, ratingValue: unknown): string {
     BRIDGE_ERROR.BAD_INTERACTION,
     () => running.session.machine.report(rating),
   );
-  running.plan = prepareSummary(running.repo, running.config).plan;
+  running.plan = contextAs(
+    BRIDGE_ERROR.BAD_ALGODATA,
+    () => prepareSummary(running.repo, running.config),
+  ).plan;
   return ok({
     rating,
     state: stateOf(running),
-    algodata: decoder.decode(
-      jsonCodec.encode(running.repo.algodata as never),
-    ),
+    ...snapshotTexts(running),
   });
+}
+
+/**
+ * 导出可持久化的 {session, algodata} 文本
+ *
+ * submit / debugRate 会把它随判分结果一起返回；宿主直接落盘即可，不必再调
+ * snapshot（那会把同一份会话 + algodata 再序列化一遍跨桥传输）。
+ */
+function snapshotTexts(running: RunningSession): {
+  session: string;
+  algodata: string;
+} {
+  const stored = createStoredSession(
+    running.session.machine.snapshot(),
+    running.session.atoms.map((atom) => atom.ident),
+  );
+  return {
+    // 用 jsonCodec 文本：Infinity/NaN 可保真，宿主原样存储/传回。
+    session: decoder.decode(
+      jsonCodec.encode(stored as unknown as JsonValue),
+    ),
+    algodata: decoder.decode(
+      jsonCodec.encode(running.repo.algodata as unknown as JsonValue),
+    ),
+  };
 }
 
 function snapshotInternal(handle: string): string {
@@ -974,29 +1030,20 @@ function snapshotInternal(handle: string): string {
   // 宿主应清档重开而不是保留半坏状态。
   return wrapAs(BRIDGE_ERROR.BAD_SESSION, () => {
     const running = requireSession(handle);
-    const stored = createStoredSession(
-      running.session.machine.snapshot(),
-      running.session.atoms.map((atom) => atom.ident),
-    );
-    const sessionBytes = jsonCodec.encode(stored as unknown as JsonValue);
-    const algodataBytes = jsonCodec.encode(
-      running.repo.algodata as unknown as JsonValue,
-    );
-    return ok({
-      // session 用 jsonCodec 文本：Infinity/NaN 可保真，宿主原样存储/传回。
-      session: decoder.decode(sessionBytes),
-      algodata: decoder.decode(algodataBytes),
-    });
+    return ok(snapshotTexts(running));
   });
 }
 
 function resetInternal(handle: string): string {
   const running = requireSession(handle);
-  const prepared = prepareSummary(running.repo, running.config);
-  running.session = startSession(
-    running.repo,
-    running.config,
-    prepared,
+  requireAlgorithm(running.config);
+  const prepared = contextAs(
+    BRIDGE_ERROR.BAD_ALGODATA,
+    () => prepareSummary(running.repo, running.config),
+  );
+  running.session = contextAs(
+    BRIDGE_ERROR.BAD_REPO,
+    () => startSession(running.repo, running.config, prepared),
   );
   running.plan = prepared.plan;
   return ok({

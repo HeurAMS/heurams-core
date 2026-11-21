@@ -118,6 +118,38 @@ export function assertRepoContent(
   }
 }
 
+/**
+ * 校验 algodata 条目列表（[ident, data] 二元组、ident 非空且唯一、data 为对象）
+ *
+ * algodata 是唯一来自宿主存储/云端/备份的**可变用户状态**，损坏形态比内容包
+ * 更常见。桥层用它把"algodata 结构损坏"稳定映射为 BAD_ALGODATA（可清档自愈），
+ * 避免和内容包问题一起被误报成不可自愈的 BAD_REPO。
+ */
+export function assertAlgodataEntries(
+  value: unknown,
+): asserts value is AlgodataEntry[] {
+  if (!Array.isArray(value)) {
+    throw new RepoError("RepoSnapshot.algodata 必须是数组");
+  }
+  const idents = new Set<string>();
+  value.forEach((entry, index) => {
+    if (!Array.isArray(entry) || entry.length !== 2) {
+      throw new RepoError(`algodata[${index}] 必须是 [ident, data] 二元组`);
+    }
+    const [ident, data] = entry as unknown[];
+    if (typeof ident !== "string" || ident.length === 0) {
+      throw new RepoError(`algodata[${index}] 的 ident 必须是非空字符串`);
+    }
+    if (idents.has(ident)) {
+      throw new RepoError(`algodata 里出现重复 ident: ${ident}`);
+    }
+    idents.add(ident);
+    if (!isPlainObject(data)) {
+      throw new RepoError(`algodata[${index}] 的 data 必须是对象`);
+    }
+  });
+}
+
 /** 校验完整快照：内容 + algodata + contentHash（可选重算比对） */
 export function assertRepoSnapshot(
   value: unknown,
@@ -126,27 +158,7 @@ export function assertRepoSnapshot(
   assertRepoContent(value);
   const record = value as unknown as Record<string, unknown>;
 
-  const algodata = record["algodata"];
-  if (!Array.isArray(algodata)) {
-    throw new RepoError("RepoSnapshot.algodata 必须是数组");
-  }
-  const algodataIdents = new Set<string>();
-  algodata.forEach((entry, index) => {
-    if (!Array.isArray(entry) || entry.length !== 2) {
-      throw new RepoError(`algodata[${index}] 必须是 [ident, data] 二元组`);
-    }
-    const [ident, data] = entry as unknown[];
-    if (typeof ident !== "string" || ident.length === 0) {
-      throw new RepoError(`algodata[${index}] 的 ident 必须是非空字符串`);
-    }
-    if (algodataIdents.has(ident)) {
-      throw new RepoError(`algodata 里出现重复 ident: ${ident}`);
-    }
-    algodataIdents.add(ident);
-    if (!isPlainObject(data)) {
-      throw new RepoError(`algodata[${index}] 的 data 必须是对象`);
-    }
-  });
+  assertAlgodataEntries(record["algodata"]);
 
   const contentHash = record["contentHash"];
   if (!isContentHash(contentHash)) {

@@ -193,6 +193,8 @@ Deno.test("bridge: create → submit → snapshot → restore", () => {
   assertEquals(submitted["ok"], true);
   const submittedData = submitted["data"] as Record<string, unknown>;
   assert(typeof submittedData["algodata"] === "string");
+  // submit 现在直接返回可落盘的 session/algodata（宿主不再需要补一次 snapshot）。
+  assert(typeof submittedData["session"] === "string");
 
   const snapshot = parse(bridge.snapshot(handle))["data"] as Record<
     string,
@@ -200,13 +202,16 @@ Deno.test("bridge: create → submit → snapshot → restore", () => {
   >;
   const sessionJson = snapshot["session"] as string;
   const algodataJson = snapshot["algodata"] as string;
+  assertEquals(submittedData["session"], sessionJson);
+  assertEquals(submittedData["algodata"], algodataJson);
 
+  // 直接用 submit 返回的快照恢复：验证宿主新的落盘/恢复路径。
   const restored = parse(
     bridge.createSession(
       sampleRepoJson(),
       CONFIG,
-      sessionJson,
-      algodataJson,
+      submittedData["session"] as string,
+      submittedData["algodata"] as string,
       null,
     ),
   );
@@ -314,6 +319,66 @@ Deno.test("bridge: plan/overview 注入 algodata 后不重算 contentHash", () =
   assertEquals(
     (overviewData["entries"] as unknown[]).length,
     1,
+  );
+});
+
+Deno.test("bridge: algodata 结构/算法记录损坏 → BAD_ALGODATA（可清档自愈）", () => {
+  const repoJson = sampleRepoJson();
+  const brokenAlgodata: Array<[string, string]> = [
+    // 结构损坏：不是 [ident, data] 二元组
+    ["结构", JSON.stringify([["u/001"]])],
+    // 记录损坏：SM-2 记录字段类型非法（Electron.checkIntegrity 失败）
+    ["记录", JSON.stringify([["u/001", { "SM-2": { efactor: "x" } }]])],
+    // 重复 ident
+    ["重复", JSON.stringify([["u/001", {}], ["u/001", {}]])],
+  ];
+  for (const [label, algodataJson] of brokenAlgodata) {
+    const created = parse(
+      bridge.createSession(repoJson, CONFIG, null, algodataJson, "bad"),
+    );
+    assertEquals(created["ok"], false, label + " createSession 应失败");
+    assertEquals(
+      (created["error"] as Record<string, unknown>)["code"],
+      "BAD_ALGODATA",
+      label + " createSession 错误码",
+    );
+
+    const planned = parse(bridge.plan(repoJson, CONFIG, algodataJson));
+    assertEquals(
+      (planned["error"] as Record<string, unknown>)["code"],
+      "BAD_ALGODATA",
+      label + " plan 错误码",
+    );
+
+    const overview = parse(
+      bridge.overview(repoJson, CONFIG, algodataJson, 1),
+    );
+    assertEquals(
+      (overview["error"] as Record<string, unknown>)["code"],
+      "BAD_ALGODATA",
+      label + " overview 错误码",
+    );
+  }
+});
+
+Deno.test("bridge: 未知算法名 → BAD_CONFIG（不是内容/用户状态错误）", () => {
+  const config = JSON.stringify({
+    version: 1,
+    algorithm: "NO-SUCH-ALGORITHM",
+  });
+  const created = parse(
+    bridge.createSession(sampleRepoJson(), config, null, null, "x"),
+  );
+  assertEquals(created["ok"], false);
+  assertEquals(
+    (created["error"] as Record<string, unknown>)["code"],
+    "BAD_CONFIG",
+  );
+
+  const planned = parse(bridge.plan(sampleRepoJson(), config));
+  assertEquals(
+    (planned["error"] as Record<string, unknown>)["code"],
+    "BAD_CONFIG",
   );
 });
 

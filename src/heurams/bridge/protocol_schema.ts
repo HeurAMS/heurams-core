@@ -101,7 +101,7 @@ const ERROR_SPECS = {
     debug: false,
   },
   BAD_ALGODATA: {
-    meaning: "用户学习状态（algodata）损坏，无法解码",
+    meaning: "用户学习状态（algodata）结构或算法记录损坏，无法解码",
     recovery: "清空本地学习记录后重新开始（可自愈）",
     debug: false,
   },
@@ -275,8 +275,9 @@ export const BRIDGE_PROTOCOL_SCHEMA: BridgeProtocolSchema = {
         { name: "handle", type: "string", optional: false },
         { name: "interactionJson", type: "string", optional: false },
       ],
-      returns: "CoreSubmitResult {outcome, state, algodata}",
-      summary: "提交一次 PuzzleInteraction 并判分",
+      returns:
+        "CoreSubmitResult {outcome, state, session, algodata}（session/algodata 为可直接落盘的 jsonCodec 文本）",
+      summary: "提交一次 PuzzleInteraction 并判分，同时返回可持久化快照",
       debug: false,
     },
     {
@@ -285,7 +286,8 @@ export const BRIDGE_PROTOCOL_SCHEMA: BridgeProtocolSchema = {
         { name: "handle", type: "string", optional: false },
         { name: "rating", type: "number", optional: false },
       ],
-      returns: "CoreDebugRateResult {rating, state, algodata}",
+      returns:
+        "CoreDebugRateResult {rating, state, session, algodata}（同 submit，可直接落盘）",
       summary: "越过当前题直接上报评分（0–5，调试用）",
       debug: false,
     },
