@@ -37,7 +37,7 @@ jobs:
           tar -czf /tmp/heurams-core-web.tar.gz -C build/web .
           JSON=$(TAG="$TAG" SHA="${{ github.sha }}" deno eval --allow-env 'console.log(JSON.stringify({tag_name: Deno.env.get("TAG"), name: "HeurAMS core CI "+Deno.env.get("TAG"), body: "Bridge and web bundles for "+Deno.env.get("SHA")}))')
           RESP=$(curl -sS -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" -d "$JSON" http://gitea.internal:3000/api/v1/repos/pluv/heurams-core/releases)
-          ID=$(printf '%s' "$RESP" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' | head -1)
+          ID=$(printf '%s' "$RESP" | deno eval "const t=await new Response(Deno.stdin.readable).text(); console.log(JSON.parse(t).id)")
           test -n "$ID"
           curl -sS -X POST -H "Authorization: token $TOKEN" -F "attachment=@build/kiri/heurams-core.js;filename=heurams-core.js" "http://gitea.internal:3000/api/v1/repos/pluv/heurams-core/releases/$ID/assets?name=heurams-core.js"
           curl -sS -X POST -H "Authorization: token $TOKEN" -F "attachment=@build/kiri/heurams-core.release.js;filename=heurams-core.release.js" "http://gitea.internal:3000/api/v1/repos/pluv/heurams-core/releases/$ID/assets?name=heurams-core.release.js"
