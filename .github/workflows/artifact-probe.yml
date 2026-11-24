@@ -1,0 +1,14 @@
+name: Artifact Probe
+on: push
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create 42MB random file
+        run: dd if=/dev/urandom of=/tmp/probe42.bin bs=1M count=42 status=none
+      - name: Upload 42MB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-42mb-internal
+          path: /tmp/probe42.bin
+          compression-level: 0
