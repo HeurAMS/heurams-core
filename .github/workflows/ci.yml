@@ -28,17 +28,16 @@ jobs:
         run: cd src/heurams && deno task bridge:build -- --release --out "$(pwd)/../../build/kiri/heurams-core.release.js"
       - name: Build web bundle
         run: cd src/heurams && deno task web:build
-      - name: Publish bundle artifacts
-        env:
-          TOKEN: ${{ secrets.CORE_REPO_TOKEN }}
-          TAG: ci-${{ github.sha }}-${{ github.run_id }}
+      - name: Prepare web bundle
+        run: tar -czf build/heurams-core-web.tar.gz -C build/web .
+      - name: Artifact runtime env
         run: |
-          set -e
-          tar -czf /tmp/heurams-core-web.tar.gz -C build/web .
-          JSON=$(TAG="$TAG" SHA="${{ github.sha }}" deno eval --allow-env 'console.log(JSON.stringify({tag_name: Deno.env.get("TAG"), name: "HeurAMS core CI "+Deno.env.get("TAG"), body: "Bridge and web bundles for "+Deno.env.get("SHA")}))')
-          RESP=$(curl -sS -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" -d "$JSON" http://gitea.internal:3000/api/v1/repos/pluv/heurams-core/releases)
-          ID=$(printf '%s' "$RESP" | deno eval "const t=await new Response(Deno.stdin.readable).text(); console.log(JSON.parse(t).id)")
-          test -n "$ID"
-          curl -sS -X POST -H "Authorization: token $TOKEN" -F "attachment=@build/kiri/heurams-core.js;filename=heurams-core.js" "http://gitea.internal:3000/api/v1/repos/pluv/heurams-core/releases/$ID/assets?name=heurams-core.js"
-          curl -sS -X POST -H "Authorization: token $TOKEN" -F "attachment=@build/kiri/heurams-core.release.js;filename=heurams-core.release.js" "http://gitea.internal:3000/api/v1/repos/pluv/heurams-core/releases/$ID/assets?name=heurams-core.release.js"
-          curl -sS -X POST -H "Authorization: token $TOKEN" -F "attachment=@/tmp/heurams-core-web.tar.gz;filename=heurams-core-web.tar.gz" "http://gitea.internal:3000/api/v1/repos/pluv/heurams-core/releases/$ID/assets?name=heurams-core-web.tar.gz"
+          env | grep -E '^ACTIONS_' | sed 's/TOKEN=.*/TOKEN=***/' || true
+      - name: Upload core bundle artifact
+        uses: actions/upload-artifact@v3
+        with:
+          name: heurams-core-bundle
+          path: |
+            build/kiri/heurams-core.js
+            build/kiri/heurams-core.release.js
+            build/heurams-core-web.tar.gz
