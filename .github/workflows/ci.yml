@@ -34,7 +34,7 @@ jobs:
         run: |
           env | grep -E '^ACTIONS_' | sed 's/TOKEN=.*/TOKEN=***/' || true
       - name: Upload core bundle artifact
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: heurams-core-bundle
           path: |
