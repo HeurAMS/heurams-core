@@ -12,7 +12,7 @@ jobs:
         run: |
           git init .
           git remote add origin http://oauth2:${{ secrets.CORE_REPO_TOKEN }}@gitea.internal:3000/pluv/heurams-core.git
-          git fetch --depth=1 origin main
+          git fetch origin main
           git checkout --detach "${{ github.sha }}"
       - name: Type check
         run: cd src/heurams && deno task check
