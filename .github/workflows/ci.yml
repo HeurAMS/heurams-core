@@ -22,3 +22,23 @@ jobs:
         run: cd src/heurams && deno task fmt:check
       - name: Test
         run: cd src/heurams && deno task test
+      - name: Build bridge bundle
+        run: cd src/heurams && deno task bridge:build
+      - name: Build release bridge bundle
+        run: cd src/heurams && deno task bridge:build -- --release --out build/kiri/heurams-core.release.js
+      - name: Build web bundle
+        run: cd src/heurams && deno task web:build
+      - name: Publish bundle artifacts
+        env:
+          TOKEN: ${{ secrets.CORE_REPO_TOKEN }}
+          TAG: ci-${{ github.sha }}-${{ github.run_id }}
+        run: |
+          set -e
+          tar -czf /tmp/heurams-core-web.tar.gz -C build/web .
+          JSON=$(TAG="$TAG" SHA="${{ github.sha }}" deno eval --allow-env 'console.log(JSON.stringify({tag_name: Deno.env.get("TAG"), name: "HeurAMS core CI "+Deno.env.get("TAG"), body: "Bridge and web bundles for "+Deno.env.get("SHA")}))')
+          RESP=$(curl -sS -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" -d "$JSON" http://gitea.internal:3000/api/v1/repos/pluv/heurams-core/releases)
+          ID=$(printf '%s' "$RESP" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' | head -1)
+          test -n "$ID"
+          curl -sS -X POST -H "Authorization: token $TOKEN" -F "attachment=@build/kiri/heurams-core.js;filename=heurams-core.js" "http://gitea.internal:3000/api/v1/repos/pluv/heurams-core/releases/$ID/assets?name=heurams-core.js"
+          curl -sS -X POST -H "Authorization: token $TOKEN" -F "attachment=@build/kiri/heurams-core.release.js;filename=heurams-core.release.js" "http://gitea.internal:3000/api/v1/repos/pluv/heurams-core/releases/$ID/assets?name=heurams-core.release.js"
+          curl -sS -X POST -H "Authorization: token $TOKEN" -F "attachment=@/tmp/heurams-core-web.tar.gz;filename=heurams-core-web.tar.gz" "http://gitea.internal:3000/api/v1/repos/pluv/heurams-core/releases/$ID/assets?name=heurams-core-web.tar.gz"
