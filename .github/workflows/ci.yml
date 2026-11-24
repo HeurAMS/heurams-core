@@ -25,7 +25,7 @@ jobs:
       - name: Build bridge bundle
         run: cd src/heurams && deno task bridge:build
       - name: Build release bridge bundle
-        run: cd src/heurams && deno task bridge:build -- --release --out build/kiri/heurams-core.release.js
+        run: cd src/heurams && deno task bridge:build -- --release --out "$(pwd)/../../build/kiri/heurams-core.release.js"
       - name: Build web bundle
         run: cd src/heurams && deno task web:build
       - name: Publish bundle artifacts
