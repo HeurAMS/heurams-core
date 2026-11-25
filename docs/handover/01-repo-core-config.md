@@ -1,7 +1,7 @@
 # HeurAMS Core 接手深读报告 01：repo / core / config / infra / efficiency
 
 
-> ⚠️ 历史快照（2026-11-14 前后）：本文的 HEAD/测试数/行为可能已变化；当前状态以 README、HANDOVER 顶部与 tools/features.toml 为准。
+> ⚠️ 历史快照（2026-11-14 前后）：本文的 HEAD/测试数/行为可能已变化；当前状态以 README.md、AGENTS.md 与 tools/features.toml 为准。
 
 - 阅读时点：2026-11-14 22:45（Asia/Shanghai），HEAD = 4ae4d87 "cloze 词库只保留答案并暴露阶段进度"，git status 干净。
 - 阅读范围：src/heurams/repo/（29 个非测试 .ts + FORMAT.md）、src/heurams/core/、src/heurams/config/、src/heurams/infra/、src/heurams/efficiency/；测试文件用于评估覆盖，必要时读了跨边界调用方（bridge/web/machine/models/puzzles）以确认调用关系。

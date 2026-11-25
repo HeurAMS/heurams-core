@@ -1,7 +1,7 @@
 # 03 · machine + puzzles 深读交接报告
 
 
-> ⚠️ 历史快照（2026-11-14 前后）：本文的 HEAD/测试数/行为可能已变化；当前状态以 README、HANDOVER 顶部与 tools/features.toml 为准。
+> ⚠️ 历史快照（2026-11-14 前后）：本文的 HEAD/测试数/行为可能已变化；当前状态以 README.md、AGENTS.md 与 tools/features.toml 为准。
 
 > 读者：接手 HeurAMS Core 的 Lead
 > 范围：`src/heurams/machine/`（1577 行源码 + 1906 行测试）、`src/heurams/puzzles/`（5303 行源码/文档 + 2753 行测试），含 `puzzles/README.md`

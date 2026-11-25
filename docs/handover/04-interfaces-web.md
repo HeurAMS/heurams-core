@@ -1,7 +1,7 @@
 # 04 · 接口与 Web 层交接报告（bridge / web / main / 构建 / CI）
 
 
-> ⚠️ 历史快照（2026-11-14 前后）：本文的 HEAD/测试数/行为可能已变化；当前状态以 README、HANDOVER 顶部与 tools/features.toml 为准。
+> ⚠️ 历史快照（2026-11-14 前后）：本文的 HEAD/测试数/行为可能已变化；当前状态以 README.md、AGENTS.md 与 tools/features.toml 为准。
 
 > 读者：接手 HeurAMS Core 的 Lead 与后续开发者。
 > 范围：`src/heurams/bridge/`、`src/heurams/web/`、`src/heurams/main.ts`、`src/heurams/main_test.ts`、`build/web` 与 `build/kiri/heurams-core.js` 的生成方式、CI、各 README。
