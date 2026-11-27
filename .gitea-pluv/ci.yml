@@ -14,6 +14,21 @@ jobs:
     env:
       GITEA_INTERNAL_HOST: ${{ vars.GITEA_INTERNAL_HOST || '10.89.1.6:3000' }}
     steps:
+      - name: Environment
+        run: |
+          set -euo pipefail
+          echo "repo=${{ github.repository }} ref=${{ github.ref }} event=${{ github.event_name }}"
+          echo "sha=${{ github.sha }} actor=${{ github.actor }} workflow=${{ github.workflow }}"
+          echo "runner=${{ runner.name }} os=${{ runner.os }} arch=${{ runner.arch }}"
+          uname -a || true
+          echo "cpu=$(nproc 2>/dev/null || echo '?') mem=$(free -h 2>/dev/null | awk '/Mem:/{print $2}' || echo '?')"
+          df -h . | tail -1 || true
+          echo "--- versions ---"
+          deno --version 2>/dev/null || true
+          git --version 2>/dev/null || true
+          node --version 2>/dev/null || true
+          echo "--- env (filtered) ---"
+          env | sort | grep -vEi 'token|secret|password|passwd|credential|private|key=' || true
       - name: Checkout heurams-core
         run: |
           git init .
