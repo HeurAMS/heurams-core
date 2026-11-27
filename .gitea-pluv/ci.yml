@@ -23,6 +23,10 @@ jobs:
           uname -a || true
           echo "cpu=$(nproc 2>/dev/null || echo '?') mem=$(free -h 2>/dev/null | awk '/Mem:/{print $2}' || echo '?')"
           df -h . | tail -1 || true
+          echo "--- infra ---"
+          echo "gitea_internal_host=${GITEA_INTERNAL_HOST:-} repo=${GITHUB_REPOSITORY:-} actor=${GITHUB_ACTOR:-}"
+          echo "home=${HOME:-} user=${USER:-} path=${PATH:-}"
+          echo "runner_tool_cache=${RUNNER_TOOL_CACHE:-} runner_temp=${RUNNER_TEMP:-}"
           echo "--- versions ---"
           deno --version 2>/dev/null || true
           git --version 2>/dev/null || true
