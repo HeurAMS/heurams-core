@@ -165,7 +165,7 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
 - ✅ 浏览器/Deno 都能只靠 IR 渲染，不执行 Lisp；
 - ✅ Flutter/QuickJS 内核桥（无 ES module 导出、JSON 协议、快照/algodata
   由宿主持久化）；
-- ✅ GitHub Actions CI（check/lint/fmt/test）。
+- ✅ Gitea Actions CI（自建 act_runner：check/lint/fmt/test + bridge/web 产物构建与上传）。
 
 ## 仓库与状态
 

@@ -63,7 +63,7 @@
 
 - **cwd 是 `src/heurams`**：`deno task` 只在 `src/heurams/deno.json` 定义，仓库根没有 task。
 - **中文路径 + shell 引号**：工作区路径含中文；脚本参数逐层加引号，不要手拼 URL；file URL 用 `fromFileUrl`，不要裸 `decodeURIComponent(new URL(...).pathname)`（Windows 会坏）。
-- **build/ 与 assets 同步**：先 `repo:pack` → `bridge:build` → `heur repo sync-core`；只构建不 pack 会让快照缺失或不一致。CI 只跑 check / lint / fmt / test，不构建产物；产物校验靠 `heur verify` 的 `bridge-release` 与 `heur doctor`。
+- **build/ 与 assets 同步**：先 `repo:pack` → `bridge:build` → `heur repo sync-core`；只构建不 pack 会让快照缺失或不一致。CI 跑 check / lint / fmt / test，并构建 bridge / web 产物上传 artifact（自建 Gitea runner）；产物校验仍靠 `heur verify` 的 `bridge-release` 与 `heur doctor`。
 - **测试约定**：测试与被测模块同目录、命名 `*_test.ts`；存储 / 会话用例需要 `--allow-read --allow-write`；确定性用例不能依赖 `Math.random` 或当前时间。
 - **JSON 混用**：持久化 / 跨端通道直接用 `JSON.parse` 会丢 Infinity / NaN / -0 并改键序；统一走 codec。
 - **TODO 格式**：`TODO(owner, YYYY-MM-DD, issue)`；裸 TODO / FIXME 被 `heur check shape` 与 pre-commit 拦。
