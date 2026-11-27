@@ -4,14 +4,20 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    env:
+      GITEA_INTERNAL_HOST: ${{ vars.GITEA_INTERNAL_HOST || '10.89.1.6:3000' }}
     steps:
       - name: Checkout heurams-core
         run: |
           git init .
-          git remote add origin http://oauth2:${{ secrets.CORE_REPO_TOKEN }}@10.89.1.6:3000/pluv/heurams-core.git
+          git remote add origin "http://oauth2:${{ secrets.CORE_REPO_TOKEN }}@${GITEA_INTERNAL_HOST}/pluv/heurams-core.git"
           git fetch origin main
           git checkout --detach "${{ github.sha }}"
       - name: Type check
