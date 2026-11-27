@@ -193,7 +193,7 @@ deno task web:demo -- --config my-config.toml --session-dir build/web-session
 - 调度：`models/algorithms/`（SM-2 / NSP-0 / SM-15M / FSRS + registry）；
 - 会话：`machine/session_store.ts` + Deno/OPFS store（algodata + machine
   快照）；
-- 验证：CI（`.gitea-pluv/ci.yml`）+ `deno task test`（全绿）。
+- 验证：CI（`.gitea/workflows/ci.yml`）+ `deno task test`（全绿）。
 
 ## 已知边界（非核心）
 
