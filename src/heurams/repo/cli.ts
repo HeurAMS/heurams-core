@@ -57,7 +57,7 @@ import { RepoError } from "./types.ts";
 export const CLI_NAME = "repo";
 
 /** CLI 版本 */
-export const CLI_VERSION = "0.1.0";
+export const CLI_VERSION = "26.11.28";
 
 /** 成功 */
 export const EXIT_OK = 0;

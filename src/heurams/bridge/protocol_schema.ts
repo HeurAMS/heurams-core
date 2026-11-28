@@ -187,7 +187,7 @@ export const BRIDGE_PROTOCOL_SCHEMA: BridgeProtocolSchema = {
     {
       name: "version",
       type: "string",
-      summary: '内核展示版本（如 "0.1.0"），与协议版本独立演进',
+      summary: '内核展示版本（calver，如 "26.11.28"），与协议版本独立演进',
     },
     {
       name: "core",

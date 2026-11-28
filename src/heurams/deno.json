@@ -1,4 +1,5 @@
 {
+  "version": "26.11.28",
   "tasks": {
     "dev": "deno run --watch --allow-read --allow-write --allow-net main.ts",
     "lispite:repl": "deno run --allow-read lispite/repl.ts",
