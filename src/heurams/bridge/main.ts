@@ -77,7 +77,7 @@ import {
   parseProgram,
 } from "../lispite/index.ts";
 import { createSeed } from "../puzzles/rng.ts";
-import { CORE_VERSION } from "../version.ts";
+import { CORE_VERSION_FULL } from "../version.ts";
 import {
   type AtomSummary,
   materializeAtoms,
@@ -1221,7 +1221,7 @@ const debugApiEnabled = (() => {
 /** 挂到 globalThis 的同步桥 API */
 const bridge = {
   protocolVersion: BRIDGE_PROTOCOL_VERSION,
-  version: CORE_VERSION,
+  version: CORE_VERSION_FULL,
   core: "heurams-core",
   /** 桥支持的稳定错误码（诊断用；宿主契约仍是 envelope error.code）。 */
   errorCodes: Object.freeze(BRIDGE_ERROR_CODES.map((entry) => entry.code)),

@@ -52,6 +52,22 @@ async function main(argv: readonly string[]): Promise<number> {
     : ".";
   await Deno.mkdir(parent, { recursive: true });
 
+  // 内核展示版本带短 commit；源码/测试态保留占位符（降级为纯 calver）。
+  let commit = "dev";
+  try {
+    const repoRoot = decodeURIComponent(
+      new URL("../../../", import.meta.url).pathname,
+    );
+    const rev = await new Deno.Command("git", {
+      args: ["-C", repoRoot, "rev-parse", "--short", "HEAD"],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    if (rev.success) commit = new TextDecoder().decode(rev.stdout).trim();
+  } catch {
+    // 无 git 环境时保留 dev
+  }
+
   const result = await new Deno.Command("deno", {
     args: [
       "bundle",
@@ -74,6 +90,7 @@ async function main(argv: readonly string[]): Promise<number> {
   }
 
   let text = await Deno.readTextFile(output);
+  text = text.replaceAll("__HEURAMS_CORE_COMMIT__", commit);
   if (/^\s*export\s*\{/m.test(text)) {
     throw new Error(
       "bridge 产物仍含 ES module export，QuickJS 无法 eval；请从 bridge/main.ts 移除 export",

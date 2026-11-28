@@ -13,7 +13,7 @@ import { assert, assertEquals } from "@std/assert";
 import "./main.ts";
 
 import type { JsonObject } from "../core/mod.ts";
-import { CORE_VERSION } from "../version.ts";
+import { CORE_VERSION_FULL } from "../version.ts";
 import { materialTextByteSize } from "../repo/materials.ts";
 import { encodeRepoSnapshot, sealRepoSnapshot } from "../repo/snapshot.ts";
 import {
@@ -63,9 +63,9 @@ const bridge = (globalThis as unknown as { HeurAMS: Bridge }).HeurAMS;
 const decoder = new TextDecoder();
 
 Deno.test("bridge: 暴露内核展示版本（唯一来源 version.ts）", () => {
-  assertEquals(bridge.version, CORE_VERSION);
+  assertEquals(bridge.version, CORE_VERSION_FULL);
   assert(
-    /^\d{2}\.\d{2}\.\d{2}$/.test(CORE_VERSION),
+    /^\d{2}\.\d{2}\.\d{2}(?:-g[0-9a-f]{7,40})?$/.test(CORE_VERSION_FULL),
     "版本号应为 calver（YY.MM.DD）",
   );
 });
@@ -415,7 +415,7 @@ Deno.test("bridge: 未知算法名 → BAD_CONFIG（不是内容/用户状态错
 
 Deno.test("bridge: core/version/protocol 标识", () => {
   assertEquals(bridge.core, "heurams-core");
-  assertEquals(bridge.version, CORE_VERSION);
+  assertEquals(bridge.version, CORE_VERSION_FULL);
   assertEquals(bridge.protocolVersion, 2);
 });
 
