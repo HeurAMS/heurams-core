@@ -107,6 +107,6 @@ core 的 `gradePuzzle` 决定（open question 的 IR
   所有 cloze 渲染成文本输入（调试/填充答案够用，不作为 conformance 参考实现）。
 - 浏览器 DOM 渲染器没有自动化测试（仓库不引入 DOM 库）：`renderer.ts` 的点选
   逻辑与 `model.ts`/`bank.ts` 共用同一份纯逻辑，`renderer_test.ts` +
-  `conformance/` 覆盖行为；DOM 层只做 type-check 与人工 `heur ui probe`。
+  `conformance/` 覆盖行为；DOM 层只做 type-check 与人工浏览器核对。
 - 仅参考实现：生产前端（WebKit/移动端）应共享 Protocol + IR conformance 测试集，
   再各自实现 platform-native 组件。

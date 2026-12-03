@@ -26,7 +26,7 @@ deno test --allow-read --allow-write conformance/
 
 > 为什么单独放在 `src/heurams/conformance/`：这是**集成层**（要 import repo /
 > puzzles / TUI / Web），不属于 puzzles 生产代码；放在 `puzzles/` 下会违反
-> `heur check boundaries` 的 `puzzles ↛ repo` 架构边界。
+> `puzzles ↛ repo` 架构边界。
 
 ## 契约（materializerVersion = 2）
 
@@ -61,8 +61,6 @@ deno test --allow-read --allow-write conformance/
   单空题 / bank 被去重的旧题面都应回退文本输入。
 - 词库点选的"已用完"状态按 `bankWordRemaining` 计算；渲染成"每个 bank 词条一个
   chip"或"同值一个 chip + 剩余次数"都行，写进测试的应该是**可选值与剩余次数**。
-- 本目录的 fixture 由 `./tools/heur codegen` 复制到
-  `KiriMemo/test/fixtures/conformance/*.json`（生成物，`codegen --check`
-  防漂移）， KiriMemo 的 `test/conformance_fixture_test.dart` 用真实 Dart
-  渲染器逐份渲染并 校验顶层字段属于 protocol schema——客户端渲染层不再只靠 core
-  内部自洽保证。
+- 本目录的 fixture 手工复制到 `KiriMemo/test/fixtures/conformance/*.json`，
+  KiriMemo 的 `test/conformance_fixture_test.dart` 用真实 Dart 渲染器逐份渲染并
+  校验顶层字段属于 protocol schema——客户端渲染层不再只靠 core 内部自洽保证。

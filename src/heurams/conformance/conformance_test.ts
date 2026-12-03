@@ -2,7 +2,7 @@
  * conformance 测试集（真实 IR fixture + TUI/Web 双参考路径同一批断言）
  *
  * fixture 由 `fixture_sources.ts` 用真实物化管线生成、落盘在 `fixtures/*.json`，
- * 再由 heur codegen 复制给 KiriMemo 测试消费；本测试做两件事：
+ * 并手工复制给 KiriMemo 测试消费；本测试做两件事：
  *
  * 1. **fixture 真实性**：重新物化并与落盘 JSON 逐字段比对（防止 fixture 手改/漂移）；
  * 2. **双参考路径语义**：对同一份 fixture，TUI 参考渲染器（键盘）与 Web 参考

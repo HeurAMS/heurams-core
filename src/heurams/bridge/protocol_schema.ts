@@ -3,12 +3,11 @@
  *
  * 下游全部从这里派生：
  * - `bridge/main.ts`：协议版本与错误码常量；
- * - `./tools/heur codegen`：KiriMemo/lib/core/core_bridge_protocol.g.dart 与
- *   KiriMemo/docs/PROTOCOL.md；
+ * - KiriMemo 侧的协议常量镜像与 `docs/PROTOCOL.md`（需手工同步）；
  * - bridge 测试：HeurAMS 方法集合 / state 字段 / 错误码必须与 schema 完全一致。
  *
- * 改协议（版本 / 方法 / 错误码 / state 字段 / 描述文字）时只改这里，然后运行
- * `./tools/heur codegen` 重新生成，最后 `./tools/heur codegen --check` 校验。
+ * 改协议（版本 / 方法 / 错误码 / state 字段 / 描述文字）时只改这里，再同步
+ * KiriMemo 里的常量镜像与协议文档。
  *
  * 约束：
  * - 这个模块会被静态打进 QuickJS / 浏览器单文件产物（bridge/main.ts import 它），
