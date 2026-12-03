@@ -4,7 +4,6 @@
     "dev": "deno run --watch --allow-read --allow-write --allow-net main.ts",
     "lispite:repl": "deno run --allow-read lispite/repl.ts",
     "lispite:test": "deno test lispite/",
-    "repo:convert": "deno run --allow-read --allow-write repo/convert_cli.ts",
     "test": "deno test --allow-read --allow-write .",
     "repo:review": "deno run --allow-read --allow-write repo/review_demo.ts",
     "web:build": "deno run --allow-read --allow-write --allow-run web/build.ts",
@@ -13,8 +12,7 @@
     "repo": "deno run --allow-read --allow-write --allow-net repo/cli.ts",
     "check": "deno check .",
     "lint": "deno lint .",
-    "fmt:check": "deno fmt --check .",
-    "bridge:build": "deno run --allow-read --allow-write --allow-run bridge/build.ts"
+    "fmt:check": "deno fmt --check ."
   },
   "imports": {
     "@std/assert": "jsr:@std/assert@^1.0.19",

@@ -8,8 +8,7 @@
  *   （字节解码与文本解码两条路径）；
  * - `contentHash` 对同一内容稳定（对象键序无关），内容改一个字节 / 一个字段必变；
  * - `contentHash` 不含可变用户状态 algodata；
- * - 随机 algodata（含 NSP-0 的 `Infinity`、NaN / -0）编解码不炸；Python 风格
- *   裸特殊数字文本可被 `parseTolerantJson` 解析并继续无损编码；
+ * - 随机 algodata（含 NSP-0 的 `Infinity`、NaN / -0）编解码不炸；
  * - 损坏 / 被篡改的快照被显式拒绝（可关闭 contentHash 重算），不静默接受。
  *
  * @module
@@ -17,19 +16,13 @@
 
 import { assert, assertEquals, assertThrows } from "@std/assert";
 
-import {
-  CodecError,
-  jsonCodec,
-  type JsonObject,
-  type JsonValue,
-} from "../core/mod.ts";
+import { CodecError, type JsonObject, type JsonValue } from "../core/mod.ts";
 import {
   assertJsonEquivalent,
   chance,
   createRng,
   describeJson,
   int,
-  jsonToTolerantText,
   pick,
   randomArray,
   randomJsonObject,
@@ -63,7 +56,6 @@ import {
   type RepoSnapshot,
   type RepoSnapshotContent,
 } from "./types.ts";
-import { parseTolerantJson } from "./tolerant_json.ts";
 
 /** 固定 seed（各用例用偏移区分） */
 const SEED = 0x5eed_5e11;
@@ -297,34 +289,18 @@ Deno.test("快照属性: 空 materials 视同没有材料（老包指纹不变�
   assertEquals(b.materials, undefined);
 });
 
-Deno.test("快照属性: 随机 algodata 编解码不炸，Python 风格裸特殊数字可解析", () => {
+Deno.test("快照属性: 随机 algodata 编解码往返", () => {
   const rng = createRng(SEED + 3);
   for (let example = 0; example < 200; example += 1) {
     const entries = randomAlgodataEntries(rng, int(rng, 0, 4));
     const label = `seed=0x${SEED.toString(16)} 第 ${example} 例`;
 
-    // 1. 标准编解码往返
     const bytes = encodeAlgodataFile(entries);
     const decoded = decodeAlgodataFile(bytes);
     assertJsonEquivalent(
       decoded as unknown as JsonValue,
       entries as unknown as JsonValue,
       `${label} algodata 往返不一致`,
-    );
-
-    // 2. Python json.dump 风格的裸 Infinity / NaN / -0.0 文本
-    const file: JsonObject = {
-      format_version: REPO_FORMAT_VERSION,
-      algodata: entries as unknown as JsonValue,
-    };
-    const tolerantText = jsonToTolerantText(file);
-    const parsed = parseTolerantJson(tolerantText);
-    assertJsonEquivalent(parsed, file, `${label} tolerant JSON 解析结果不一致`);
-    const reparsedEntries = decodeAlgodataFile(jsonCodec.encode(parsed));
-    assertJsonEquivalent(
-      reparsedEntries as unknown as JsonValue,
-      entries as unknown as JsonValue,
-      `${label} tolerant 路径 algodata 往返不一致`,
     );
   }
 });

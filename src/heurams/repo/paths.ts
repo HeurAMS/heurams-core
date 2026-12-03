@@ -20,12 +20,3 @@ export const V2_FILE_NAMES = {
   /** materials/ 子目录（附带资料：.md / .txt） */
   materials: "materials",
 } as const;
-
-/** 经典仓库文件名 */
-export const CLASSIC_FILE_NAMES = {
-  manifest: "manifest.toml",
-  typedef: "typedef.toml",
-  schedule: "schedule.toml",
-  payload: "payload.toml",
-  algodata: "algodata.json",
-} as const;

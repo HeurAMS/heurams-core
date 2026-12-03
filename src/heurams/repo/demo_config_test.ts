@@ -2,7 +2,7 @@
  * demo 配置加载测试
  *
  * 回归：配置文件只写部分字段时，不能被全局默认值覆盖掉 demo 默认的
- * `scheduledNew=5` 与 cngk puzzleDefaults（docs/handover/2026-11-14-handover.md §5.10 R1）。
+ * `scheduledNew=5` 与 cngk puzzleDefaults。
  * @module
  */
 

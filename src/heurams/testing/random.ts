@@ -480,32 +480,6 @@ export function assertJsonEquivalent(
   );
 }
 
-/**
- * 把 JsonValue 序列化成 Python `json.dump` 风格文本
- *
- * 特殊数字写成裸字面量（`Infinity` / `-Infinity` / `NaN` / `-0.0`），
- * 供 `parseTolerantJson` 的宽容解析属性测试使用。
- */
-export function jsonToTolerantText(value: JsonValue): string {
-  if (value === null) return "null";
-  if (typeof value === "boolean") return value ? "true" : "false";
-  if (typeof value === "string") return JSON.stringify(value);
-  if (typeof value === "number") {
-    if (Number.isNaN(value)) return "NaN";
-    if (value === Number.POSITIVE_INFINITY) return "Infinity";
-    if (value === Number.NEGATIVE_INFINITY) return "-Infinity";
-    if (Object.is(value, -0)) return "-0.0";
-    return String(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map(jsonToTolerantText).join(",")}]`;
-  }
-  const fields = Object.keys(value).map(
-    (key) => `${JSON.stringify(key)}:${jsonToTolerantText(getOwn(value, key))}`,
-  );
-  return `{${fields.join(",")}}`;
-}
-
 // ============================================================================
 // 内部工具
 // ============================================================================
@@ -529,11 +503,6 @@ function splitmix32(value: number): number {
 }
 
 /** 读取对象的自有属性（避免 `__proto__` 键读到原型） */
-function getOwn(object: JsonObject, key: string): JsonValue {
-  const descriptor = Object.getOwnPropertyDescriptor(object, key);
-  return descriptor?.value as JsonValue;
-}
-
 /** 生成值 → 可读文本；对象按自有可枚举键输出 */
 function formatJsonValue(value: JsonValue): string {
   if (value === null) return "null";
@@ -553,4 +522,9 @@ function formatJsonValue(value: JsonValue): string {
     (key) => `${JSON.stringify(key)}: ${formatJsonValue(getOwn(value, key))}`,
   );
   return `{${fields.join(", ")}}`;
+}
+
+function getOwn(object: JsonObject, key: string): JsonValue {
+  const descriptor = Object.getOwnPropertyDescriptor(object, key);
+  return descriptor?.value as JsonValue;
 }

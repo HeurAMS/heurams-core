@@ -1,8 +1,7 @@
 # Repo v2 格式
 
-内容与策略用 **TOML**（作者友好：注释、多行文本、经典仓库零迁移）；
-运行时与跨端只认 **RepoSnapshot**（纯 `JsonValue`）；用户状态 `algodata` 用
-JSON/codec 字节。
+内容与策略用 **TOML**（作者友好：注释、多行文本）； 运行时与跨端只认
+**RepoSnapshot**（纯 `JsonValue`）；用户状态 `algodata` 用 JSON/codec 字节。
 
 > 作者工作流（`repo init/lint/inspect/pack/preview`、ref 与材料写法、lint
 > 规则表）见 [AUTHORING.md](./AUTHORING.md)。
@@ -84,7 +83,7 @@ repo-v2/
 
 - 只允许 `lisp:` 前缀（Lispite），例如：
   `tts_text = "lisp:(string-replace (get payload \"content\") \"/\" \"\")"`
-- `eval:`（经典 Python 表达式）必须在转换期迁移；加载时发现 `eval:` 会直接报错，
+- 遗留的 `eval:`（旧 Python 表达式）不被支持：加载时发现 `eval:` 会直接报错，
   不允许运行时把它当普通字符串静默跳过。
 
 ## algodata
@@ -92,24 +91,8 @@ repo-v2/
 - 形状：`{ format_version: 2, algodata: [[ident, { "算法名": {...} }], ...] }`
 - 用 core/json_codec 编码：`Infinity`/`NaN`/`-0` 用 `{"$num": ...}`
   标签保真，往返无损；
-- 经典 `algodata.json`（Python `json.dump`，含裸 `Infinity`）由 tolerant parser
-  读入， 转换时写成 v2 字节文件。
-
-## 转换（经典 → v2）
-
-```sh
-cd src/heurams
-deno run --allow-read --allow-write repo/convert_cli.ts <经典仓库目录> <v2输出目录>
-```
-
-转换做的事：
-
-1. 解析经典五件套；payload 用"扫描 TOML 顶层表头"恢复源文件顺序（整数样 ident
-   也不会丢序）；
-2. `eval:` → `lisp:`（只支持可迁移子集；不支持就抛错，不静默保留）；
-3. 宽容解析经典 algodata（裸 Infinity/NaN）；
-4. 写出 v2 源文件 + `algodata.json` + `repo.snapshot.json`；
-5. 目标目录已存在默认报错，`--force` 覆盖；`--no-snapshot` 跳过编译产物。
+- 磁盘上的 `algodata.json` 就是上面这套 codec 字节，`Infinity`/`NaN` 走 `$num`
+  标签，不需要宽容解析。
 
 ## contentHash（仓库身份）
 
@@ -283,12 +266,11 @@ const pkg = await fetchRemotePackage(
 
 ## 已知边界
 
-- 经典仓库只读兼容（`loadClassicRepoFromDir`），写回统一走 v2；
 - TOML 不能表示 `null`/非有限数字：写回前会校验并抛 `RepoError`（带字段路径），
   运行时的 `Infinity`（如 NSP-0 的 `next_date`）只能走 `jsonCodec` 编码的
   algodata/snapshot，不能进 TOML；
 - `typedef.common.puzzles` 里的模板可能需要注入谜题默认值（`puzzleDefaults`），
-  与经典 config 的 `interface.puzzles` 对应；
+  与旧版 config 的 `interface.puzzles` 对应；
 - puzzle 的 IR / Lisp DSL / 前端契约见 `../puzzles/README.md`；typedef
   里字符串值 （如 `Recognition = "recognition"`）表示引用
   `repo/puzzles/<name>.lisp`。

@@ -6,7 +6,7 @@
  * @module
  */
 
-import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
+import { assert, assertEquals, assertThrows } from "@std/assert";
 
 import { jsonCodec, type JsonObject, type JsonValue } from "../core/mod.ts";
 import { sm2Algorithm } from "../models/algorithms/mod.ts";
@@ -15,20 +15,17 @@ import { LearningMachine, type MachineSnapshot } from "../machine/mod.ts";
 import { MemorySessionStore } from "../machine/session_store.ts";
 import { atomsFromRepo, collectAlgodata } from "./assemble.ts";
 import {
-  convertClassicRepoDir,
   DenoRepoStore,
-  loadClassicRepoFromDir,
   loadSnapshotFile,
   writeV2RepoDir,
 } from "./deno_store.ts";
-import { snapshotFromClassicTexts } from "./from_classic.ts";
 import { snapshotFromV2Texts } from "./from_v2.ts";
 import { PuzzleLibrary } from "../puzzles/library.ts";
 import { findLegacyTemplate } from "./legacy_guard.ts";
-import { UnsupportedTemplateError } from "./migrate_templates.ts";
 import {
   decodeRepoSnapshot,
   decodeRepoSnapshotText,
+  encodeAlgodataFile,
   encodeRepoSnapshot,
   sealRepoContentText,
   sealRepoSnapshot,
@@ -53,10 +50,11 @@ import {
 } from "./types.ts";
 
 // ============================================================================
-// 经典仓库测试夹具（结构照搬 cngk-t，内容缩小）
+// 仓库测试夹具（结构照搬 cngk-t，内容缩小）
 // ============================================================================
 
-const MANIFEST = `title = "repo 测试"
+const MANIFEST = `format_version = 2
+title = "repo 测试"
 package = "repo-test"
 author = "tester"
 desc = "repo 层测试夹具"
@@ -68,12 +66,12 @@ translation = "翻译"
 
 [common]
 delimiter = "/"
-tts_text = "eval:payload['content'].replace('/', '')"
+tts_text = "lisp:(string-replace (get payload \\"content\\") \\"/\\" \\"\\")"
 
 [common.puzzles]
-"Recognition" = { __origin__ = "recognition", primary = "eval:payload['content']", secondary = ["eval:payload['note']"], top_dim = ["eval:payload['translation']"] }
-"FillBlank" = { __origin__ = "cloze", text = "eval:payload['content']", delimiter = "eval:nucleon['delimiter']", min_denominator = "eval:default['cloze']['min_denominator']" }
-"SelectMeaning" = { __origin__ = "mcq", primary = "eval:payload['content']", mapping = "eval:payload['keyword_note']", jammer = "eval:list(payload['keyword_note'].values())", max_riddles_num = "eval:default['mcq']['max_riddles_num']" }
+"Recognition" = { __origin__ = "recognition", primary = "lisp:(get payload \\"content\\")", secondary = ["lisp:(get payload \\"note\\")"], top_dim = ["lisp:(get payload \\"translation\\")"] }
+"FillBlank" = { __origin__ = "cloze", text = "lisp:(get payload \\"content\\")", delimiter = "lisp:(get nucleon \\"delimiter\\")", min_denominator = "lisp:(get (get default \\"cloze\\") \\"min_denominator\\")" }
+"SelectMeaning" = { __origin__ = "mcq", primary = "lisp:(get payload \\"content\\")", mapping = "lisp:(get payload \\"keyword_note\\")", jammer = "lisp:(values (get payload \\"keyword_note\\"))", max_riddles_num = "lisp:(get (get default \\"mcq\\") \\"max_riddles_num\\")" }
 `;
 
 const SCHEDULE = `schedule = ["quick_review", "recognition", "final_review"]
@@ -87,102 +85,105 @@ final_review = [["FillBlank", "1.0"], ["Recognition", "1.0"]]
 quick_review = "复习旧知"
 `;
 
-const PAYLOAD = `["u/001"]
+const PAYLOAD = `[[unit]]
+ident = "u/001"
+
+[unit.data]
 note = ["陆游"]
 content = "临安/春雨/初霁/"
 translation = "临安春雨初霁"
-keyword_note = { "临安" = "南宋都城", "霁" = "转晴" }
 
-["u/002"]
+[unit.data.keyword_note]
+"临安" = "南宋都城"
+"霁" = "转晴"
+
+[[unit]]
+ident = "u/002"
+
+[unit.data]
 note = []
 content = "世味/年来/薄似纱/"
 translation = "世情淡薄"
-keyword_note = { "世味" = "人世滋味" }
+
+[unit.data.keyword_note]
+"世味" = "人世滋味"
 `;
 
-/** 经典 algodata：Python json 风格（含裸 Infinity） */
-const ALGODATA = `{
-  "u/001": {
+/** 用户状态（含 Infinity，靠 codec 的 $num 标签保真） */
+const ALGODATA: AlgodataEntry[] = [
+  ["u/001", {
     "NSP-0": {
       "real_rept": 0,
       "interval": Infinity,
       "next_date": Infinity,
-      "is_activated": 1
-    }
-  },
-  "u/002": {
+      "is_activated": 1,
+    },
+  }],
+  ["u/002", {
     "NSP-0": {
       "real_rept": 3,
-      "interval": 6
-    }
-  }
-}`;
+      "interval": 6,
+    },
+  }],
+];
 
 const clock: Clock = { timestamp: () => 5000, daystamp: () => 42 };
 
-function classicSnapshot(): RepoSnapshot {
-  return snapshotFromClassicTexts({
+function repoSnapshot(): RepoSnapshot {
+  return snapshotFromV2Texts({
     manifest: MANIFEST,
     typedef: TYPEDEF,
     schedule: SCHEDULE,
     payload: PAYLOAD,
-    algodata: ALGODATA,
+    algodata: encodeAlgodataFile(ALGODATA),
   });
-}
-
-/** 经典仓库的最小文本集合（用于整数样 ident 保序测试） */
-function classicTexts(
-  payload: string,
-): Parameters<typeof snapshotFromClassicTexts>[0] {
-  return {
-    manifest: MANIFEST,
-    typedef: '[common]\ndelimiter = "/"\n',
-    schedule: "schedule = []\n[routes]\n",
-    payload,
-  };
 }
 
 // ============================================================================
 // 纯函数
 // ============================================================================
 
-Deno.test("classic → snapshot: 保序、模板迁移、宽容 algodata", () => {
-  const snapshot = classicSnapshot();
-  const wire: JsonValue = snapshot; // 编译期：RepoSnapshot 可赋给 JsonValue
+Deno.test("v2 → snapshot: 顺序、指纹、algodata 无损", () => {
+  const snapshot = repoSnapshot();
 
-  assertEquals(wire, snapshot);
   assertEquals(snapshot.formatVersion, 2);
   assertEquals(snapshot.payload.map((unit) => unit.ident), ["u/001", "u/002"]);
   assertEquals(snapshot.manifest["format_version"], 2);
+  assert(snapshot.contentHash.startsWith("sha256:"));
 
-  // 模板已迁成 lisp:
-  const common = snapshot.typedef["common"] as JsonObject;
-  assert(String(common["tts_text"]).startsWith("lisp:"));
-  const puzzles = common["puzzles"] as JsonObject;
-  const fillBlank = puzzles["FillBlank"] as JsonObject;
-  assertEquals(fillBlank["delimiter"], 'lisp:(get nucleon "delimiter")');
-
-  // 没有遗留 eval:
+  // 模板：没有遗留 eval:
   assertEquals(findLegacyTemplate(snapshot.typedef), null);
   assertEquals(findLegacyTemplate(snapshot.payload), null);
 
-  // 宽容 algodata：Infinity 保留
+  // algodata 经 codec 往返后 Infinity 仍是 Infinity
   const first = snapshot.algodata[0][1] as JsonObject;
   assertEquals((first["NSP-0"] as JsonObject)["interval"], Infinity);
 });
 
-Deno.test("classic payload: 整数样 ident 也保持源文件顺序", () => {
-  const snapshot = snapshotFromClassicTexts(
-    classicTexts(`["10"]
+Deno.test("v2 payload: ident 顺序即文件顺序，整数样 ident 不重排", () => {
+  const snapshot = snapshotFromV2Texts({
+    manifest: MANIFEST,
+    typedef: '[common]\ndelimiter = "/"\n',
+    schedule: "schedule = []\n[routes]\n",
+    payload: `[[unit]]
+ident = "10"
+
+[unit.data]
 content = "a"
 
-["2"]
+[[unit]]
+ident = "2"
+
+[unit.data]
 content = "b"
 
-["abc"]
+[[unit]]
+ident = "abc"
+
+[unit.data]
 content = "c"
-`),
-  );
+`,
+  });
   assertEquals(
     snapshot.payload.map((unit) => unit.ident),
     ["10", "2", "abc"],
@@ -190,7 +191,7 @@ content = "c"
 });
 
 Deno.test("v2: 源文件往返 + codec 快照往返", () => {
-  const snapshot = classicSnapshot();
+  const snapshot = repoSnapshot();
   const files = v2FilesFromSnapshot(snapshot);
 
   const fromFiles = snapshotFromV2Texts({
@@ -276,19 +277,6 @@ Deno.test({
   },
 });
 
-Deno.test("classic: 不支持的 Python 表达式必须报错，不能静默保留 eval:", () => {
-  const texts = classicTexts(`["u"]
-content = "x"
-`);
-  texts.typedef = `[common]
-tts_text = "eval:payload['content'] + 1"
-`;
-  assertThrows(
-    () => snapshotFromClassicTexts(texts),
-    UnsupportedTemplateError,
-  );
-});
-
 Deno.test("v2: 加载器拒绝遗留 eval: 模板", () => {
   const texts = {
     manifest: "format_version = 2\n",
@@ -304,7 +292,7 @@ Deno.test("v2: 加载器拒绝遗留 eval: 模板", () => {
 });
 
 Deno.test("assemble + machine: 模板展开、SM-2 会话、algodata 回写", () => {
-  const snapshot = classicSnapshot();
+  const snapshot = repoSnapshot();
   const atoms = atomsFromRepo(snapshot, {
     algorithm: sm2Algorithm,
     clock,
@@ -371,8 +359,8 @@ class MemoryRepoStore implements RepoStore {
 }
 
 Deno.test("repo: 空 algodata 快照组装时回填，会话保存后 algodata 非空", async () => {
-  // 经典文本不带 algodata.json → 快照 algodata 为空（内容包形态）
-  const repo = snapshotFromClassicTexts({
+  // v2 文本不带 algodata.json → 快照 algodata 为空（内容包形态）
+  const repo = snapshotFromV2Texts({
     manifest: MANIFEST,
     typedef: TYPEDEF,
     schedule: SCHEDULE,
@@ -434,7 +422,7 @@ Deno.test("repo: 空 algodata 快照组装时回填，会话保存后 algodata �
 });
 
 Deno.test("session: contentHash 作为仓库身份，恢复时校验", () => {
-  const repo = classicSnapshot();
+  const repo = repoSnapshot();
   const options = {
     algorithm: sm2Algorithm,
     clock,
@@ -601,19 +589,26 @@ Deno.test({
 // 文件系统集成公共工具（有 read/write 权限时运行）
 // ============================================================================
 
-async function writeClassicFixture(directory: string): Promise<void> {
+async function writeRepoFixture(directory: string): Promise<void> {
   await Deno.mkdir(directory, { recursive: true });
   await Promise.all([
     Deno.writeTextFile(`${directory}/manifest.toml`, MANIFEST),
     Deno.writeTextFile(`${directory}/typedef.toml`, TYPEDEF),
     Deno.writeTextFile(`${directory}/schedule.toml`, SCHEDULE),
     Deno.writeTextFile(`${directory}/payload.toml`, PAYLOAD),
-    Deno.writeTextFile(`${directory}/algodata.json`, ALGODATA),
+    Deno.writeFile(
+      `${directory}/algodata.json`,
+      encodeAlgodataFile(ALGODATA),
+    ),
+    Deno.writeFile(
+      `${directory}/repo.snapshot.json`,
+      encodeRepoSnapshot(repoSnapshot()),
+    ),
   ]);
 }
 
 // ============================================================================
-// 文件系统集成：classic → v2 转换
+// 文件系统集成
 // ============================================================================
 
 Deno.test({
@@ -622,10 +617,8 @@ Deno.test({
   fn: async () => {
     const root = await Deno.makeTempDir({ prefix: "heurams-resume-" });
     try {
-      const source = `${root}/classic`;
       const destination = `${root}/v2`;
-      await writeClassicFixture(source);
-      await convertClassicRepoDir(source, destination);
+      await writeRepoFixture(destination);
 
       const store = new DenoRepoStore(destination);
       const deps = {
@@ -682,10 +675,8 @@ Deno.test({
   fn: async () => {
     const root = await Deno.makeTempDir({ prefix: "heurams-session-store-" });
     try {
-      const source = `${root}/classic`;
       const destination = `${root}/v2`;
-      await writeClassicFixture(source);
-      await convertClassicRepoDir(source, destination);
+      await writeRepoFixture(destination);
 
       const store = new DenoRepoStore(destination);
       const deps = {
@@ -736,33 +727,18 @@ Deno.test({
 });
 
 Deno.test({
-  name: "Deno 适配器: classic 目录 → v2 转换 → 加载 → 回写 algodata",
+  name: "Deno 适配器: v2 目录加载 → 编译产物一致 → 回写 algodata",
   ignore: !fsPermissions,
   fn: async () => {
     const root = await Deno.makeTempDir({ prefix: "heurams-repo-" });
     try {
-      const source = `${root}/classic`;
       const destination = `${root}/v2`;
-      await writeClassicFixture(source);
+      await writeRepoFixture(destination);
+      const expected = repoSnapshot();
 
-      // 经典适配器读出的快照与纯转换一致
-      const classicSnapshot = await loadClassicRepoFromDir(source);
-      assertEquals(
-        classicSnapshot.payload.map((unit) => unit.ident),
-        ["u/001", "u/002"],
-      );
-
-      // 转换
-      const result = await convertClassicRepoDir(source, destination);
-      assertEquals(result.units, 2);
-      assertEquals(result.algodataEntries, 2);
-      assertEquals(result.legacyTemplates > 0, true);
-      assert(result.contentHash.startsWith("sha256:"));
-
-      // v2 store 加载 + 编译产物一致
       const store = new DenoRepoStore(destination);
       const loaded = await store.load();
-      assertEquals(loaded, classicSnapshot);
+      assertEquals(loaded, expected);
       assertEquals(
         await loadSnapshotFile(`${destination}/repo.snapshot.json`),
         loaded,
@@ -793,22 +769,12 @@ Deno.test({
       const sm2 = savedEntry[1]["SM-2"] as JsonObject;
       assertEquals(sm2["is_activated"], 1);
       assertEquals(sm2["real_rept"], 1);
-
-      // 目标目录已存在：默认拒绝，--force 才覆盖
-      await assertRejects(
-        () => convertClassicRepoDir(source, destination),
-        RepoError,
-        "已存在",
-      );
-      const forced = await convertClassicRepoDir(source, destination, {
-        force: true,
-      });
-      assertEquals(forced.units, 2);
     } finally {
       await Deno.remove(root, { recursive: true });
     }
   },
 });
+
 // ============================================================================
 // sealRepoContentText：宿主动态内容（日记等预置单元集）→ 校验 + 盖指纹
 // ============================================================================

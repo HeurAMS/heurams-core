@@ -12,8 +12,6 @@ export * from "./paths.ts";
 export * from "./snapshot.ts";
 export * from "./content_hash.ts";
 export * from "./opfs_store.ts";
-export * from "./from_classic.ts";
-export * from "./migrate_templates.ts";
 export * from "./from_v2.ts";
 export * from "./to_v2.ts";
 export * from "./assemble.ts";

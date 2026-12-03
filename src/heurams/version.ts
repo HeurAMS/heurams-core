@@ -7,7 +7,7 @@
  */
 export const CORE_VERSION = "26.11.28";
 
-/** 构建时由 bridge/build.ts 替换为短 commit；源码/测试里保持占位符。 */
+/** 构建时由 `just bundle` 替换为短 commit；源码/测试里保持占位符。 */
 export const CORE_COMMIT = "__HEURAMS_CORE_COMMIT__";
 
 /** 展示版本：源码态 `26.11.28`，构建产物 `26.11.28-g<短sha>`。 */

@@ -7,8 +7,8 @@ repo v2 内容包从初始化到分发预览的整条链路：
 repo init  →  repo lint  →  repo inspect  →  repo pack  →  repo preview
 ```
 
-旧的 `deno task repo:pack / repo:convert / repo:review` 保持不变；`repo pack`
-的产物布局与 `repo:pack` 完全一致。
+旧的 `deno task repo:pack / repo:review` 保持不变；`repo pack` 的产物布局与
+`repo:pack` 完全一致。
 
 所有命令都在 `src/heurams/` 下执行：
 
@@ -306,7 +306,6 @@ ref 的三种写法（详见 FORMAT.md）：
 | ------------------------------------------------- | --------------------------------------- |
 | `deno task repo:pack -- --repo <dir> --out <dir>` | `deno task repo -- pack <dir> -o <dir>` |
 | `deno task repo:pack -- --keygen`                 | 生成 Ed25519 密钥（`pack_cli.ts` 保留） |
-| `deno task repo:convert`                          | 不变（经典仓库转换有独立 CLI）          |
 | `deno task repo:review`                           | 不变（TUI 复习 demo）                   |
 
 ## 已知边界
@@ -315,6 +314,6 @@ ref 的三种写法（详见 FORMAT.md）：
   浏览器打开会稍慢；
 - `preview --port` 只服务一份内存里的 HTML，不支持目录浏览或热更新
   （重新运行命令即可）；
-- `init` 只生成 `blank` 模板；经典仓库迁移继续用 `repo:convert`；
+- `init` 只生成 `blank` 模板；不支持从旧版经典仓库迁移（转换器已移除）；
 - 仓库实现面向 POSIX 路径（当前 CI/开发环境）；Windows 盘符路径未适配；
 - CLI 复用 `pack_cli.ts` / `pack.ts` 的现有逻辑，未改变内容包字节格式。

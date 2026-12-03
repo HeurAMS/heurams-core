@@ -49,9 +49,9 @@ jobs:
       - name: Test
         run: cd src/heurams && deno task test
       - name: Build bridge bundle
-        run: cd src/heurams && deno task bridge:build
+        run: just bundle --debug
       - name: Build release bridge bundle
-        run: cd src/heurams && deno task bridge:build -- --release --out "$(pwd)/../../build/kiri/heurams-core.release.js"
+        run: just bundle --release
       - name: Build web bundle
         run: cd src/heurams && deno task web:build
       - name: Prepare web bundle
