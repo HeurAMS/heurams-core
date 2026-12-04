@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+
+if ! command -v just >/dev/null 2>&1; then
+    echo "Error: 'just' not found in PATH" >&2
+    exit 1
+fi
+
+just chk

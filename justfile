@@ -1,98 +1,75 @@
 set shell := ["bash", "-uc"]
 set positional-arguments
 
+alias b := bundle
+
+[private]
 default:
-    @just --list --justfile {{justfile()}}
+    @just --usage --justfile {{justfile()}}
 
-# 工具链自检
+# 环境检查
 doctor:
-    @echo "deno $(deno --version 2>/dev/null | head -1 || echo '未安装')"
-    @echo "git  $(git --version 2>/dev/null || echo '无')"
+    @echo "just   $(just --version)"
+    @echo "deno   $(deno --version 2>/dev/null | head -1 || echo 'not found')"
+    @echo "git    $(git --version 2>/dev/null || echo 'not found')"
 
-# 类型检查
-check:
-    @cd src/heurams && deno task check
+# 运行类型检查, Linter 与格式化检查
+[working-directory('src/heurams')]
+chk:
+    deno fmt
+    deno check -q
+    deno lint
 
-# 静态检查
-lint:
-    @cd src/heurams && deno task lint
+# 设置 Git 偏好
+gitsetup:
+    git config merge.ff false # 为了可追溯性, 项目禁止使用 Fast-forward 合并
+    git config core.hooksPath .githooks
+    chmod +x .githooks/*
 
-# 格式化（就地改写）；just fmt --check 只报不改
-fmt *flags:
-    @cd src/heurams && deno fmt {{flags}} .
-
-# 全量测试（带 read/write 权限；裸 deno test 会 skip 掉 fs 用例）
+# 运行测试
+[working-directory('src/heurams')]
 test:
-    @cd src/heurams && deno task test
+    deno task test
 
-# 本地门禁：类型 + lint + 格式检查 + 全量测试 + 两个 bridge bundle + web bundle
-ci: (check) (lint) (test)
-    @just fmt --check
-    @just bundle --debug
-    @just bundle --release
-    @cd src/heurams && deno task web:build
+# 版本号构建
+version:
+    @if ! git rev-parse --git-dir >/dev/null 2>&1; then \
+      echo nogit; \
+    elif [ -n "$(git status --porcelain)" ]; then \
+      echo "$(TZ=UTC git show -s --date=format-local:%y.%m.%d --format=%cd HEAD)-g$(git rev-parse --short HEAD)-dirty"; \
+    else \
+      echo "$(TZ=UTC git show -s --date=format-local:%y.%m.%d --format=%cd HEAD)-g$(git rev-parse --short HEAD)"; \
+    fi
 
-# 内核桥 bundle：just bundle [--debug|--release] [--out <file>]
-bundle *flags:
+# 构建 core.js
+[arg("out", short="o", help="output path")]
+bundle out='./build/core.js':
     #!/usr/bin/env bash
     set -euo pipefail
-    mode=debug
-    out=''
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        --debug) mode=debug ;;
-        --release) mode=release ;;
-        --out)
-          shift
-          [ "$#" -gt 0 ] || { echo "bundle: --out 缺少路径" >&2; exit 2; }
-          out="$1" ;;
-        -h|--help)
-          echo "用法: just bundle [--debug|--release] [--out <file>]"
-          echo "  --debug    调试态（默认）→ build/kiri/heurams-core.js"
-          echo "  --release  关闭调试/代码执行 API → build/kiri/heurams-core.release.js"
-          exit 0 ;;
-        *) echo "bundle: 未知参数 $1" >&2; exit 2 ;;
-      esac
-      shift
-    done
+    out_abs="$(cd "$(dirname '{{out}}')" && pwd)/$(basename '{{out}}')"
+    mkdir -p "$(dirname "$out_abs")"
+    cd src/heurams/bridge
+    deno bundle --platform browser --packages bundle -o "$out_abs" main.ts
+    cd ../../..
+    version=$(if ! git rev-parse --git-dir >/dev/null 2>&1; then \
+      echo nogit; \
+    elif [ -n "$(git status --porcelain)" ]; then \
+      echo "$(TZ=UTC git show -s --date=format-local:%y.%m.%d --format=%cd HEAD)-g$(git rev-parse --short HEAD)-dirty"; \
+    else \
+      echo "$(TZ=UTC git show -s --date=format-local:%y.%m.%d --format=%cd HEAD)-g$(git rev-parse --short HEAD)"; \
+    fi)
+    content=$(<"$out_abs"; printf x)
+    content=${content%x}
+    content=${content//__HEURAMS_CORE_VERSION__/$version}
+    printf '%s' "$content" > "$out_abs"
+    echo "__HEURAMS_CORE_VERSION__ -> $version"
+    echo Built {{out}}
 
-    if [ -z "$out" ]; then
-      if [ "$mode" = release ]; then
-        out=build/kiri/heurams-core.release.js
-      else
-        out=build/kiri/heurams-core.js
-      fi
-    fi
-    mkdir -p "$(dirname "$out")"
-    out_abs="$(cd "$(dirname "$out")" && pwd)/$(basename "$out")"
+# 单元集编排 CLI
+[working-directory('src/heurams')]
+repo *args:
+    @-deno task repo -- {{args}}
 
-    commit="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
-    (cd src/heurams/bridge && deno bundle --platform browser --packages bundle -o "$out_abs" main.ts)
-    perl -pi -e "s/__HEURAMS_CORE_COMMIT__/$commit/g" "$out_abs"
-    if grep -qE '^[[:space:]]*export[[:space:]]*\{' "$out_abs"; then
-      echo "bundle: 产物仍含 ES module export，QuickJS 无法 eval" >&2
-      exit 1
-    fi
-    if [ "$mode" = release ]; then
-      tmp="$out_abs.tmp"
-      { printf 'globalThis.HEURAMS_RELEASE = true;\n'; cat "$out_abs"; } > "$tmp"
-      mv "$tmp" "$out_abs"
-    fi
-    size="$(wc -c < "$out_abs")"
-    echo "bundle: $mode → $out（$size B / $((size / 1024)) KiB, commit=$commit）"
-
-# web 演示站：先 bundle → build/web/，再起本地服务；just web -- --showcase / --repo <目录> / --limit 5
-web *args:
-    @cd src/heurams && deno task web:demo -- {{args}}
-
-# 内容打包：build/repo-cngk → build/packages/<包名>-<版本>-<hash>/；just pack -- --include-state
-pack *args:
-    @cd src/heurams && deno task repo:pack -- {{args}}
-
-# 内容仓库审阅（转换 + 快照对照）
-review:
-    @cd src/heurams && deno task repo:review
-
-# 清理编译/打包产物（保留 build/repo-cngk 等本机状态）
+# 删除构建产物
 clean:
-    rm -rf build/kiri build/web build/packages
+    rm -rf build
