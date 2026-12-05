@@ -4,7 +4,7 @@ set positional-arguments
 alias b := bundle
 
 [private]
-default:
+default: gitsetup
     @just --usage --justfile {{justfile()}}
 
 # 环境检查
@@ -58,10 +58,15 @@ bundle out='./build/core.js':
     else \
       echo "$(TZ=UTC git show -s --date=format-local:%y.%m.%d --format=%cd HEAD)-g$(git rev-parse --short HEAD)"; \
     fi)
-    content=$(<"$out_abs"; printf x)
-    content=${content%x}
-    content=${content//__HEURAMS_CORE_VERSION__/$version}
-    printf '%s' "$content" > "$out_abs"
+    deno eval --allow-read --allow-write '
+      const [path, version] = Deno.args;
+      const text = await Deno.readTextFile(path);
+      await Deno.writeTextFile(path, text.replaceAll("__HEURAMS_CORE_VERSION__", version));
+    ' "$out_abs" "$version"
+    if grep -qE '^[[:space:]]*export[[:space:]]*\{' "$out_abs"; then
+      echo "bundle: 产物仍含 ES module export，QuickJS 无法 eval" >&2
+      exit 1
+    fi
     echo "__HEURAMS_CORE_VERSION__ -> $version"
     echo Built {{out}}
 
