@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: 检查与测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+
+      - name: 安装 Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+          cache: true
+
+      - name: 安装 just
+        uses: extractions/setup-just@v4
+
+      - name: 环境检查
+        run: just doctor
+
+      - name: 静态分析
+        run: just chk
+
+      - name: 单元测试
+        run: just test
+
+  build:
+    name: 构建产物
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+
+      - name: 安装 Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+          cache: true
+
+      - name: 安装 just
+        uses: extractions/setup-just@v4
+
+      - name: 构建产物
+        run: just bundle
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v7
+        with:
+          name: heurams-core-bundle
+          path: build/core.js
+          if-no-files-found: error
+          retention-days: 14
