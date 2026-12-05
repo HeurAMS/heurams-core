@@ -9,9 +9,9 @@ HeurAMS Core 是一个扩展透明的辅助学习调度核心, 它能:
  - 创建学习进程并管理其状态
  - 生成供前端使用的通用用户界面 IR
 
-HeurAMS Core 使用 deno 进行开发, 由 TypeScript 写成, 性能优秀, 可被打包到单文件 JavaScript (ESM/ES6), 并支持多种 JavaScript 运行时.
+HeurAMS Core 使用 deno 进行开发, 由 TypeScript 写成, 可被打包到单文件 JavaScript (ESM/ES6), 并支持多种 JavaScript 运行时.
 
-对于间隔重复相关的辅助学习记忆应用, HeurAMS Core 是一个能随处运行的优秀核心.
+对于间隔重复相关的辅助学习记忆应用, HeurAMS Core 是一个易于开发, 随处运行, 性能优秀的核心.
 
 <p align="left">
 <a href="https://github.com/pluvium27/HeurAMS" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/GitHub-fafafa?style=for-the-badge&logo=github&logoColor=181717" alt="GitHub" /></a><a href="https://invent.kde.org/pluv/HeurAMS" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/KDE_Invent-1D99F3?style=for-the-badge&logo=kde&logoColor=white" alt="KDE Invent" /></a><a href="https://gitee.com/pluv/HeurAMS" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/Gitee-C71D23?style=for-the-badge&logo=gitee&logoColor=white" alt="Gitee" /></a><a href="https://git.saltworks.cn/pluv/HeurAMS" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/git.saltworks.cn-609926?style=for-the-badge&logo=gitea&logoColor=white" alt="git.saltworks.cn" /></a>

@@ -46,8 +46,8 @@ version:
 bundle out='./build/core.js':
     #!/usr/bin/env bash
     set -euo pipefail
+    mkdir -p "$(dirname '{{out}}')"
     out_abs="$(cd "$(dirname '{{out}}')" && pwd)/$(basename '{{out}}')"
-    mkdir -p "$(dirname "$out_abs")"
     cd src/heurams/bridge
     deno bundle --platform browser --packages bundle -o "$out_abs" main.ts
     cd ../../..
