@@ -9,8 +9,12 @@
 
 import { assert, assertEquals } from "@std/assert";
 
+// 调试 API 默认关闭，测试前显式开启；必须在加载桥之前设置。
+const flags = globalThis as unknown as Record<string, unknown>;
+flags.HEURAMS_DEBUG_API = true;
+
 // 副作用：注册 globalThis.HeurAMS
-import "./main.ts";
+await import("./main.ts");
 
 import type { JsonObject } from "../core/mod.ts";
 import { CORE_VERSION_FULL } from "../version.ts";

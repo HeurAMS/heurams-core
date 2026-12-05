@@ -1206,16 +1206,14 @@ function resetInternal(handle: string): string {
 /**
  * 调试/代码执行 API 的开关。
  *
- * 默认行为：源码/dev 产物开启；`--release` 构建会在产物开头注入
- * `globalThis.HEURAMS_RELEASE = true`，此时默认关闭。宿主如果确实需要
- * 开发者工具（例如 kDebugMode 下的 KiriMemo），必须在加载内核前显式设置
- * `globalThis.HEURAMS_DEBUG_API = true`。
+ * 唯一开关：宿主如果确实需要开发者工具（例如 kDebugMode 下的 KiriMemo），
+ * 必须在加载内核前显式设置 `globalThis.HEURAMS_DEBUG_API = true`；未设置或
+ * 设为 false 时一律视为 release。因此 `just bundle` 只产出 release 产物，
+ * 调试能力完全由宿主在运行时决定。
  */
 const debugApiEnabled = (() => {
   const flags = globalThis as unknown as Record<string, unknown>;
-  if (flags.HEURAMS_DEBUG_API === true) return true;
-  if (flags.HEURAMS_DEBUG_API === false) return false;
-  return flags.HEURAMS_RELEASE !== true;
+  return flags.HEURAMS_DEBUG_API === true;
 })();
 
 /** 挂到 globalThis 的同步桥 API */

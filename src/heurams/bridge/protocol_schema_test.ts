@@ -16,10 +16,9 @@ import { assert, assertEquals, assertThrows } from "@std/assert";
 import { encodeRepoSnapshot, sealRepoSnapshot } from "../repo/snapshot.ts";
 import { REPO_FORMAT_VERSION } from "../repo/types.ts";
 
-// 固定调试 API 开/关（release 环境变量不应该影响协议测试），再加载桥。
+// 调试 API 默认关闭，测试前显式开启；必须在加载桥之前设置。
 const flags = globalThis as unknown as Record<string, unknown>;
 flags.HEURAMS_DEBUG_API = true;
-delete flags.HEURAMS_RELEASE;
 // 副作用：注册 globalThis.HeurAMS
 await import("./main.ts");
 
