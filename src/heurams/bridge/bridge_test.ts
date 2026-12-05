@@ -69,8 +69,10 @@ const decoder = new TextDecoder();
 Deno.test("bridge: 暴露内核展示版本（唯一来源 version.ts）", () => {
   assertEquals(bridge.version, CORE_VERSION_FULL);
   assert(
-    /^\d{2}\.\d{2}\.\d{2}(?:-g[0-9a-f]{7,40})?$/.test(CORE_VERSION_FULL),
-    "版本号应为 calver（YY.MM.DD）",
+    /^\d{2}\.\d{2}\.\d{2}(?:-g[0-9a-f]{7,40}(?:-dirty)?)?$/.test(
+      CORE_VERSION_FULL,
+    ),
+    "版本号应为 calver（YY.MM.DD[-g<sha>[-dirty]]）",
   );
 });
 
